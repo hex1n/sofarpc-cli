@@ -23,10 +23,9 @@ import (
 
 const (
 	defaultAddr    = "127.0.0.1:12200"
-	defaultService = "com.example.facade.DemoQueryFacade"
-	defaultMethod  = "queryPortfolioAvailableCash"
-	defaultType    = "com.example.facade.model.DemoQueryRequest"
-	defaultMPCode  = int64(434153733362950144)
+	defaultService = "com.example.demo.ExampleFacade"
+	defaultMethod  = "query"
+	defaultType    = "com.example.demo.ExampleRequest"
 )
 
 type output struct {
@@ -119,10 +118,8 @@ func loadArgs(path string) ([]any, error) {
 	if strings.TrimSpace(path) == "" {
 		return []any{
 			map[string]any{
-				"@type":      defaultType,
-				"tradeDate":  "20260414",
-				"mpCode":     defaultMPCode,
-				"mpCodeList": []any{defaultMPCode},
+				"@type": defaultType,
+				"id":    int64(1),
 			},
 		}, nil
 	}
