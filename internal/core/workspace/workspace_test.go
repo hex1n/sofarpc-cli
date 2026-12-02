@@ -104,15 +104,23 @@ func TestResolve_RelativeProjectWithoutCwdUsesProcessCWD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	// On macOS, /var is a symlink to /private/var — os.Getwd canonicalises
-	// to the real path, so normalise the expected path the same way before
-	// comparing.
+	if !filepath.IsAbs(ws.ProjectRoot) {
+		t.Fatalf("projectRoot %q is not absolute", ws.ProjectRoot)
+	}
+	// The same directory has several spellings: on macOS /var is a symlink
+	// to /private/var, and on Windows a temp dir may come back as an 8.3
+	// short name (C:\Users\RUNNER~1) that EvalSymlinks expands. Canonicalise
+	// both sides before comparing.
 	wantAbs, err := filepath.EvalSymlinks(sub)
 	if err != nil {
 		t.Fatalf("evalSymlinks: %v", err)
 	}
-	if ws.ProjectRoot != wantAbs {
-		t.Fatalf("projectRoot: got %q want %q", ws.ProjectRoot, wantAbs)
+	gotAbs, err := filepath.EvalSymlinks(ws.ProjectRoot)
+	if err != nil {
+		t.Fatalf("evalSymlinks(projectRoot): %v", err)
+	}
+	if gotAbs != wantAbs {
+		t.Fatalf("projectRoot: got %q (%q) want %q", ws.ProjectRoot, gotAbs, wantAbs)
 	}
 }
 
