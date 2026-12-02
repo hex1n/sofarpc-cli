@@ -41,6 +41,29 @@ Supported `kind` values:
 The Go test fails when no JSON fixtures are present, when either required kind
 is missing, when `contentHex` is empty, or when an unknown field/kind appears.
 
+## JSON serialization fixtures
+
+A fixture with `"codec": "json"` holds content for SOFARPC's Jackson
+serializer instead of Hessian. `headerHex` is the BOLT header in its wire
+encoding: a JSON request names its service and method there and carries the
+trace context and request baggage as `<name>.<key>` entries, and a JSON
+response sets `sofa_head_response_error` there.
+
+- `request-content`: the Java verifier decodes header and content together
+  through `SofaRpcSerialization`, the bridge a provider uses, and compares the
+  service, method, parameter signature, `want.requestBaggage`,
+  `want.traceContext` and `want.realizedArgsJson`.
+- `response-content`: the Go test decodes the frame and compares
+  `want.isError`, `want.errorMsg` and, for a success, `want.resultJson`. The
+  comparison is exact, because a JSON result has no Java type names to
+  tolerate.
+
+The committed fixtures must include a JSON request and a JSON response. A run
+against another directory (`SOFARPCWIRE_GOLDEN_DIR`) checks whatever that
+SOFARPC version produced: versions before 5.5.0 have no JSON serializer, and
+versions before 5.9.0 cannot encode a `null` return, so
+`response-json-null.json` exists only for later versions.
+
 ## Request fixture example
 
 ```json

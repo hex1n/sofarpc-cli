@@ -122,7 +122,41 @@ func ValidateExecutablePlan(plan Plan, phase string) error {
 		return errcode.New(errcode.ArgsInvalid, phase, "the plan contains generated argument placeholders; provide explicit args before execution").
 			WithHint("sofarpc_invoke", map[string]any{"service": plan.Service, "method": plan.Method, "dryRun": true}, "build a new plan with explicit args")
 	}
-	return ValidateTargetTransport(plan.Target, phase)
+	if err := ValidateTargetTransport(plan.Target, phase); err != nil {
+		return err
+	}
+	return validateJSONMethodContract(plan, phase)
+}
+
+// validateJSONMethodContract rejects the methods a provider's JSON decoder
+// cannot dispatch. It finds the method by name alone and binds the arguments
+// to whichever same-named method reflection lists first, so an overloaded
+// name may run a different overload than the plan selected; and it refuses a
+// void method before running it. Only a contract-resolved plan records the
+// overloads and return type, so a trusted plan passes unchecked.
+func validateJSONMethodContract(plan Plan, phase string) error {
+	if !usesJSON(plan.Target) {
+		return nil
+	}
+	var reason string
+	switch {
+	case len(plan.Overloads) > 1:
+		reason = fmt.Sprintf("the service declares %d methods named %q and the provider's JSON decoder picks one by name only", len(plan.Overloads), plan.Method)
+	case strings.TrimSpace(plan.ReturnType) == "void":
+		reason = fmt.Sprintf("%q returns void and the provider's JSON decoder rejects void methods", plan.Method)
+	default:
+		return nil
+	}
+	return errcode.New(errcode.InvocationRejected, phase,
+		"json serialization cannot call this method: "+reason+"; call it through a target whose serialization is hessian2").
+		WithHint("sofarpc_target", map[string]any{"explain": true},
+			"inspect where the resolved serialization comes from, then pick a profile or project config with serialization hessian2")
+}
+
+// usesJSON reports whether cfg executes through the provider's JSON
+// serializer, whose argument shape and method rules differ from Hessian's.
+func usesJSON(cfg target.Config) bool {
+	return target.WireSerialization(cfg) == target.SerializationJSON
 }
 
 // BuildPlan resolves target + contract + args and returns a Plan.
@@ -166,7 +200,7 @@ func BuildPlan(in Input, facade contract.Store, sources target.Sources) (Plan, e
 		return Plan{}, err
 	}
 
-	args, argSource, err := resolveArgs(in.Service, in.Method, in.Args, resolved.Method.ParamTypes, facade)
+	args, argSource, err := resolveArgs(in.Service, in.Method, in.Args, resolved.Method.ParamTypes, facade, usesJSON(report.Target))
 	if err != nil {
 		return Plan{}, err
 	}
@@ -248,6 +282,16 @@ func buildTrustedPlan(in Input, report target.Report, plannedInvocationPropertie
 				describeHintArgs(in.Service, in.Method),
 				"align args length with paramTypes")
 	}
+	if usesJSON(report.Target) {
+		args, err = contract.PlainJSONArgs(args)
+		if err != nil {
+			return Plan{}, errcode.New(errcode.ArgsInvalid, "invoke",
+				fmt.Sprintf("normalize args: %v", err)).
+				WithHint("sofarpc_describe",
+					describeHintArgs(in.Service, in.Method),
+					"json serialization takes plain JSON values without @type")
+		}
+	}
 	return Plan{
 		SchemaVersion:        PlanSchemaVersion,
 		Service:              in.Service,
@@ -304,13 +348,30 @@ func unsafeJSONNumberError(phase, service, method string, err error) *errcode.Er
 // NextArgs on arity errors — passing empty strings would give the agent
 // a hint it can't follow, so an empty value is dropped from NextArgs
 // rather than emitted.
-func resolveArgs(service, method string, userArgs any, paramTypes []string, facade contract.Store) ([]any, string, error) {
+func resolveArgs(service, method string, userArgs any, paramTypes []string, facade contract.Store, jsonShape bool) ([]any, string, error) {
+	normalize := contract.NormalizeArgs
+	if jsonShape {
+		normalize = contract.NormalizeJSONArgs
+	}
 	if userArgs == nil {
-		skeleton := contract.BuildSkeleton(paramTypes, facade)
+		skeleton := decodeSkeleton(contract.BuildSkeleton(paramTypes, facade))
+		if jsonShape {
+			// The skeleton is rendered in the Hessian shape; show the caller
+			// the shape a JSON target actually takes.
+			plain, err := normalize(paramTypes, skeleton, facade)
+			if err != nil {
+				return nil, "", errcode.New(errcode.ArgsInvalid, "invoke",
+					fmt.Sprintf("render json skeleton: %v", err)).
+					WithHint("sofarpc_describe",
+						describeHintArgs(service, method),
+						"describe the method to see its paramTypes")
+			}
+			return plain, "skeleton", nil
+		}
 		// The skeleton renders source-canonical type names for readability;
 		// this branch skips NormalizeArgs, so nested-class @type values must
 		// be rewritten to JVM binary names here before they reach the wire.
-		return contract.RewriteWireTypeNames(decodeSkeleton(skeleton), facade), "skeleton", nil
+		return contract.RewriteWireTypeNames(skeleton, facade), "skeleton", nil
 	}
 	expandedArgs, err := expandStringifiedJSONArgs(userArgs, paramTypes)
 	if err != nil {
@@ -335,7 +396,7 @@ func resolveArgs(service, method string, userArgs any, paramTypes []string, faca
 				describeHintArgs(service, method),
 				"describe the method to see its paramTypes")
 	}
-	normalized, err := contract.NormalizeArgs(paramTypes, vector, facade)
+	normalized, err := normalize(paramTypes, vector, facade)
 	if err != nil {
 		return nil, "", errcode.New(errcode.ArgsInvalid, "invoke",
 			fmt.Sprintf("normalize args: %v", err)).

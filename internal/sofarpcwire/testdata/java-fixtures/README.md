@@ -30,5 +30,10 @@ java -cp "target/classes:$(cat target/classpath.txt)" com.example.WireFixtureGen
 java -cp "target/classes:$(cat target/classpath.txt)" com.example.WireFixtureVerifier ../golden
 ```
 
+JSON serialization fixtures go through the same commands. The generator and
+verifier run them through `SofaRpcSerialization` with the BOLT header and
+content together, and skip them on a SOFARPC version that has no `json`
+serializer. On Windows, join the classpath with `;` instead of `:`.
+
 For a version matrix, generate into a temporary directory, run both Java and Go
 checks against that directory, and keep only the baseline fixtures committed.

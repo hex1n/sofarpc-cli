@@ -123,13 +123,6 @@ func TestReadResponseRejectsUnexpectedFrameMetadata(t *testing.T) {
 			},
 			want: "command version",
 		},
-		{
-			name: "codec",
-			mutate: func(raw []byte) {
-				raw[9] = CodecHessian2 + 1
-			},
-			want: "codec",
-		},
 	}
 
 	for _, tt := range tests {
@@ -147,6 +140,49 @@ func TestReadResponseRejectsUnexpectedFrameMetadata(t *testing.T) {
 				t.Fatalf("error = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// The frame reader reports the codec byte instead of judging it: a provider
+// answers a JSON request in JSON (12) but reports a remoting-layer failure as
+// a Hessian exception (1), so only the content decoder can decide.
+func TestReadResponseReportsCodecWithoutJudgingIt(t *testing.T) {
+	t.Parallel()
+
+	for _, codec := range []byte{CodecHessian2, CodecJSON, 7} {
+		raw := validResponseHeader()
+		raw[9] = codec
+		resp, err := ReadResponse(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("codec %d: ReadResponse() error = %v", codec, err)
+		}
+		if resp.Codec != codec {
+			t.Fatalf("codec = %d, want %d", resp.Codec, codec)
+		}
+	}
+}
+
+// The header length field is 16 bits and BOLT's Java decoder reads it as a
+// signed short, so the largest header a provider accepts is 32767 bytes. One
+// entry costs 4+len(key)+4+len(value) bytes.
+func TestEncodeRequestRejectsHeaderBeyondFrameLimit(t *testing.T) {
+	t.Parallel()
+
+	request := func(valueLen int) Request {
+		return Request{
+			RequestID:    1,
+			RequestClass: "com.example.Request",
+			Header:       map[string]string{"k": strings.Repeat("v", valueLen)},
+		}
+	}
+	const entryOverhead = 4 + 1 + 4
+	// The Java decoder reads the length as a signed short.
+	if _, err := EncodeRequest(request(32767 - entryOverhead)); err != nil {
+		t.Fatalf("a 32767-byte header fits the frame: %v", err)
+	}
+	_, err := EncodeRequest(request(32767 - entryOverhead + 1))
+	if err == nil || !strings.Contains(err.Error(), "BOLT header limit") {
+		t.Fatalf("a 32768-byte header must be rejected, got %v", err)
 	}
 }
 

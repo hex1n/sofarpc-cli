@@ -6,6 +6,14 @@ All notable changes to this project are recorded here.
 
 ### Added
 
+- JSON serialization on the direct BOLT path: `serialization: "json"` calls a
+  provider through SOFARPC's Jackson serializer. Plans for a JSON target use
+  plain JSON arguments (no `@type`, enums by name), results return integers
+  outside JavaScript's safe range and decimals a double would change as
+  strings, and execution rejects overloaded
+  and `void` methods the provider's JSON decoder cannot dispatch. `hessian2`
+  stays the default and no codec is selected or retried automatically. Wire
+  fixtures cover both codecs against real SOFARPC releases. See ADR 0004.
 - SOFATracer trace correlation: direct invokes and replays now generate a trace
   context, send it as `SofaRequest.requestProps["rpc_trace_context"]`, and
   return it as `diagnostics.traceId` so provider logs can be searched by the

@@ -197,7 +197,8 @@ func TestInvoke_DryRunPreflightSeparatesPlanFromExecution(t *testing.T) {
 		policyBlocked, executionBlocked bool
 	}{
 		{name: "supported", serialization: "hessian2"},
-		{name: "unsupported serialization", serialization: "json", executionBlocked: true},
+		{name: "json serialization", serialization: "json"},
+		{name: "unsupported serialization", serialization: "protobuf", executionBlocked: true},
 		{name: "target override", serialization: "hessian2", override: "bolt://127.0.0.1:1", policyBlocked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

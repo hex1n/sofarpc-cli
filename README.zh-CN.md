@@ -3,7 +3,7 @@
 面向 Agent 的本地 MCP Server，用于执行 SOFARPC 泛化调用。
 
 - 设计文档：[docs/architecture.md](./docs/architecture.md)
-- 主线形态：pure-Go `direct + bolt + hessian2`
+- 主线形态：pure-Go `direct + bolt`，序列化为 `hessian2`（默认）或 `json`
 - 启动入口：`cmd/sofarpc-mcp`
 
 ## MCP 工具
@@ -180,8 +180,31 @@ Server 使用 stdio MCP 协议。未指定项目时使用进程的当前目录�
 
 项目配置里不要写 `mode`。mode 由解析出的 `directUrl` 推导为 direct，
 低优先级 layer 的 endpoint 会被忽略。纯 Go 主线只执行 direct 的
-`bolt + hessian2` 目标——不接受 `registryAddress`/`registryProtocol`,
+`bolt` 目标，序列化为 `hessian2` 或 `json`——不接受 `registryAddress`/`registryProtocol`,
 含这两个字段的配置会作为未知字段被拒绝。
+
+### JSON 序列化
+
+对使用 SOFARPC Jackson 序列化器的 provider，配置 `"serialization": "json"`。
+它不会被自动选择，也不会在失败后自动改用。provider 按方法声明的参数类型绑定
+JSON，所以 JSON 调用和 `hessian2` 调用有这些区别：
+
+- 参数是纯 JSON：对象不带 `@type`，枚举写常量名。`@type` 指向子类，或在声明为
+  `Object` 的字段里指向项目类时，会被拒绝。
+- `BigDecimal` 以字符串上线，因为 provider 会经 double 读取裸的小数。有契约时
+  计划会对声明为 `BigDecimal` 的字段自动处理；trusted 模式下需要自己传十进制
+  字符串或 `{"@type":"java.math.BigDecimal","value":"..."}` 包装。
+- 重载的方法名和 `void` 方法不能调用，这类方法要通过 `serialization` 为
+  `hessian2` 的 profile 或项目配置调用。
+- invocation properties 放在 BOLT 请求头里，provider 限制请求头不超过 32767 字节。
+- 返回值不带 Java 类型名。超出 JavaScript 安全范围的整数，以及经 double 读取
+  会改变数值的小数（例如位数很长的 `BigDecimal`），以字符串返回；错误只有
+  provider 的消息文本。
+- 属性名遵循 Jackson 的 bean 规则，而不是字段名。
+
+provider 的支持程度随 SOFARPC 版本变化：5.5.0 起有该序列化器，5.6.5 起支持
+多个参数，5.7.1 起支持 `List`/`Map` 参数，5.9.0 起能返回 `null`。详见
+[ADR 0004](./docs/adr/0004-bolt-json-serialization.md)。
 
 调用前会拒绝 `tr://` 地址，即使配置了 `protocol=bolt`。
 `sofarpc_target` 的 TCP 探测单独检查端口可达性。

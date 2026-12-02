@@ -87,6 +87,8 @@ Use `args` as an inline JSON array. Contract-assisted planning injects DTO `@typ
 
 Never send a bare JSON integer outside JavaScript's safe-integer range for a Java `long`/`Long`: the MCP boundary rejects it because a calling JavaScript host may already have rounded the value. Send the exact decimal as a string or as `{"@type":"java.lang.Long","value":"<digits>"}`; `@file` can carry that string/wrapper payload without another object serialization step.
 
+When the resolved target has `serialization: "json"`, the provider binds JSON to the declared parameter types instead of reading `@type`. Send plain JSON: no `@type` on objects (a subtype `@type` is rejected), an enum as its constant name, and in trusted mode a `BigDecimal` as a decimal string. A JSON target cannot call an overloaded method name or a `void` method; call it through a profile or project config whose `serialization` is `hessian2` (calls have no per-call serialization field). Results carry no Java type names; an integer outside the safe range, and a decimal a double would change (a long `BigDecimal`), come back as strings; an error is the provider's message only.
+
 For overloads, include `types` from `sofarpc_describe`. Use `contractMode: "trusted"` or `trusted: true` only when the user intentionally bypasses contract parsing and provides the complete `service`, `method`, `types`, and ordered `args` tuple.
 
 ## Invocation Properties
@@ -125,6 +127,7 @@ Replay supports v2 saved plans. Legacy v1 plans are intentionally rejected. If s
 - `invocationProperties` validation or missing env: check key names, remove mixed entry modes, export required env vars, then run `sofarpc_doctor`.
 - Transport errors require the resolved address, protocol, and timeout settings. Follow the diagnostic hint with its project and profile, then use the attempt state to decide whether provider logs can help.
 - Hessian/BOLT mismatch: inspect target protocol and contract before forcing a wire mode.
+- `runtime.rejected` on a JSON target with a hint about decoding: the provider did not run the method; fix the argument shape, or use a `hessian2` target if the provider lacks the JSON serializer or accepts one parameter only. With a hint about encoding the result: the method already ran; do not retry a side-effecting call.
 - Replay failure: read the saved plan resource before retrying and confirm whether the call is still safe.
 
 ## Agent Rules

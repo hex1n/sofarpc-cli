@@ -1,0 +1,11 @@
+{
+  "codec" : "json",
+  "contentHex" : "226669787475726520627573696e657373206661696c75726522",
+  "headerHex" : "00000018736f66615f686561645f726573706f6e73655f6572726f720000000474727565",
+  "kind" : "response-content",
+  "name" : "Java JSON-encoded business exception, which carries only its message",
+  "want" : {
+    "errorMsg" : "fixture business failure",
+    "isError" : true
+  }
+}

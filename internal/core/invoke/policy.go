@@ -160,7 +160,7 @@ func ValidateTargetResolved(cfg target.Config, phase string) error {
 }
 
 // ValidateTargetTransport rejects a resolved target the pure-Go transport
-// cannot execute. It is the single owner of the direct+bolt+hessian2 rule:
+// cannot execute. It is the single owner of the supported-transport rule:
 // Execute applies it on the wire path, doctor previews it.
 func ValidateTargetTransport(cfg target.Config, phase string) error {
 	if target.SupportsDirectBolt(cfg) {

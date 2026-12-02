@@ -1,0 +1,11 @@
+{
+  "codec" : "json",
+  "contentHex" : "2266697874757265206572726f7222",
+  "headerHex" : "00000018736f66615f686561645f726573706f6e73655f6572726f720000000474727565",
+  "kind" : "response-content",
+  "name" : "Java JSON-encoded SofaResponse framework error",
+  "want" : {
+    "errorMsg" : "fixture error",
+    "isError" : true
+  }
+}

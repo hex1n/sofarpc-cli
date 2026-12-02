@@ -4,6 +4,7 @@ import com.alipay.hessian.generic.model.GenericCollection;
 import com.alipay.hessian.generic.model.GenericMap;
 import com.alipay.hessian.generic.model.GenericObject;
 import com.alipay.hessian.generic.util.GenericUtils;
+import com.alipay.remoting.exception.DeserializationException;
 import com.alipay.sofa.rpc.codec.Serializer;
 import com.alipay.sofa.rpc.codec.SerializerFactory;
 import com.alipay.sofa.rpc.common.RemotingConstants;
@@ -39,6 +40,10 @@ public final class WireFixtureVerifier {
     }
 
     public static void main(String[] args) throws Exception {
+        // A provider rebuilds rpc_req_baggage from a JSON request's header only
+        // with baggage enabled, the same prerequisite invocation properties
+        // have on a real provider. Set before any SOFARPC class reads its config.
+        System.setProperty("invoke.baggage.enable", "true");
         Path goldenDir = args.length > 0
                 ? Paths.get(args[0])
                 : Paths.get("..", "golden");
@@ -51,7 +56,11 @@ public final class WireFixtureVerifier {
                 String kind = textAt(fixture, "kind", fixturePath);
                 if ("request-content".equals(kind)) {
                     requestFixtures++;
-                    verifyRequestFixture(fixturePath, fixture);
+                    if ("json".equals(fixture.path("codec").asText())) {
+                        verifyJsonRequestFixture(fixturePath, fixture);
+                    } else {
+                        verifyRequestFixture(fixturePath, fixture);
+                    }
                 } else if ("response-content".equals(kind)) {
                     responseFixtures++;
                 } else {
@@ -103,6 +112,56 @@ public final class WireFixtureVerifier {
             JsonNode actualRealizedArgs = MAPPER.valueToTree(canonicalizeRealizedArgs(request.getMethodArgs()));
             assertJsonEquals(fixturePath, "want.realizedArgsJson", expectedRealizedArgs, actualRealizedArgs);
         }
+    }
+
+    /**
+     * Decodes a Go-produced JSON request as a provider would: the BOLT header
+     * names the service and method and carries the trace and baggage, and the
+     * Jackson serializer binds the content to the facade method's declared
+     * parameter types.
+     */
+    private static void verifyJsonRequestFixture(Path fixturePath, JsonNode fixture) throws IOException {
+        if (!JsonBoltBridge.serializerAvailable()) {
+            System.err.println(fixturePath + ": json serializer is not registered in this SOFARPC version; skipped");
+            return;
+        }
+        JsonNode want = fixture.path("want");
+        SofaRequest request;
+        try {
+            request = JsonBoltBridge.decodeRequest(
+                    hex(textAt(fixture, "headerHex", fixturePath)),
+                    hex(textAt(fixture, "contentHex", fixturePath)));
+        } catch (DeserializationException e) {
+            throw new IllegalArgumentException(fixturePath + ": provider-side JSON decode failed", e);
+        }
+
+        assertEquals(fixturePath, "want.service", textAt(want, "service", fixturePath), request.getInterfaceName());
+        assertEquals(fixturePath, "want.method", textAt(want, "method", fixturePath), request.getMethodName());
+        assertEquals(
+                fixturePath,
+                "want.targetServiceUniqueName",
+                textAt(want, "targetServiceUniqueName", fixturePath),
+                request.getTargetServiceUniqueName());
+        assertJsonEquals(
+                fixturePath,
+                "want.paramTypes",
+                want.path("paramTypes"),
+                MAPPER.valueToTree(Arrays.asList(request.getMethodArgSigs())));
+        assertJsonEquals(
+                fixturePath,
+                "want.requestBaggage",
+                want.path("requestBaggage"),
+                MAPPER.valueToTree(canonicalize(request.getRequestProp(RemotingConstants.RPC_REQUEST_BAGGAGE))));
+        assertJsonEquals(
+                fixturePath,
+                "want.traceContext",
+                want.path("traceContext"),
+                MAPPER.valueToTree(canonicalize(request.getRequestProp(RemotingConstants.RPC_TRACE_NAME))));
+        assertJsonEquals(
+                fixturePath,
+                "want.realizedArgsJson",
+                want.path("realizedArgsJson"),
+                MAPPER.valueToTree(canonicalizeRealizedArgs(request.getMethodArgs())));
     }
 
     private static SofaRequest decodeRequest(byte[] content) {

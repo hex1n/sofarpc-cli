@@ -1,5 +1,7 @@
 package com.example;
 
+import com.alipay.remoting.exception.SerializationException;
+import com.alipay.remoting.rpc.protocol.RpcResponseCommand;
 import com.alipay.sofa.rpc.codec.Serializer;
 import com.alipay.sofa.rpc.codec.SerializerFactory;
 import com.alipay.sofa.rpc.common.RpcConstants;
@@ -36,6 +38,102 @@ public final class WireFixtureGenerator {
         writeListFirstSharedReferenceFixture(outputDir);
         writeResponseErrorFixture(outputDir);
         writeRemoteExceptionFixture(outputDir);
+        if (!JsonBoltBridge.serializerAvailable()) {
+            System.err.println("json serializer is not registered in this SOFARPC version; skipping JSON fixtures");
+            return;
+        }
+        writeJsonResponseSuccessFixture(outputDir);
+        writeJsonResponseErrorFixture(outputDir);
+        writeJsonBusinessExceptionFixture(outputDir);
+        writeJsonNullResponseFixture(outputDir);
+    }
+
+    private static void writeJsonResponseSuccessFixture(Path outputDir) throws Exception {
+        FixtureItem primary = new FixtureItem("primary", new BigDecimal("1000.50"), FixtureStatus.ACTIVE.name());
+        ArrayList<FixtureItem> items = new ArrayList<FixtureItem>();
+        items.add(primary);
+        Map<String, FixtureItem> itemByCode = new LinkedHashMap<String, FixtureItem>();
+        itemByCode.put("primary", primary);
+
+        SofaResponse response = new SofaResponse();
+        response.setAppResponse(new FixtureResult(
+                true,
+                "ok-中😀",
+                primary,
+                items,
+                itemByCode,
+                new BigInteger("9007199254740993"),
+                FixtureStatus.ACTIVE));
+
+        Map<String, Object> item = object(
+                "code", "primary",
+                "amount", new BigDecimal("1000.50"),
+                "status", "ACTIVE");
+        writeJsonResponseFixture(outputDir, "response-json-success-dto.json",
+                "Java JSON-encoded success response with DTO, enum, BigDecimal, list, map and an unsafe integer",
+                response,
+                object(
+                        "isError", false,
+                        "resultJson", object(
+                                "success", true,
+                                "message", "ok-中😀",
+                                "primary", item,
+                                "items", Arrays.asList(item),
+                                "itemByCode", object("primary", item),
+                                "count", "9007199254740993",
+                                "status", "ACTIVE")));
+    }
+
+    private static void writeJsonResponseErrorFixture(Path outputDir) throws Exception {
+        SofaResponse response = new SofaResponse();
+        response.setErrorMsg("fixture error");
+
+        writeJsonResponseFixture(outputDir, "response-json-error.json",
+                "Java JSON-encoded SofaResponse framework error",
+                response,
+                object("isError", true, "errorMsg", "fixture error"));
+    }
+
+    private static void writeJsonBusinessExceptionFixture(Path outputDir) throws Exception {
+        SofaResponse response = new SofaResponse();
+        response.setAppResponse(new IllegalStateException("fixture business failure"));
+
+        writeJsonResponseFixture(outputDir, "response-json-business-exception.json",
+                "Java JSON-encoded business exception, which carries only its message",
+                response,
+                object("isError", true, "errorMsg", "fixture business failure"));
+    }
+
+    private static void writeJsonNullResponseFixture(Path outputDir) throws Exception {
+        SofaResponse response = new SofaResponse();
+        response.setAppResponse(null);
+
+        Map<String, Object> want = object("isError", false);
+        want.put("resultJson", null);
+        try {
+            writeJsonResponseFixture(outputDir, "response-json-null.json",
+                    "Java JSON-encoded null return value", response, want);
+        } catch (SerializationException e) {
+            // SOFARPC before 5.9.0 cannot JSON-encode a null return value; a
+            // provider on those versions answers with a serialization failure.
+            System.err.println("this SOFARPC version cannot JSON-encode a null return; skipping response-json-null.json");
+        }
+    }
+
+    private static void writeJsonResponseFixture(
+            Path outputDir, String fileName, String name, SofaResponse response, Map<String, Object> want)
+            throws Exception {
+        RpcResponseCommand command = JsonBoltBridge.encodeResponse(response);
+        Map<String, Object> fixture = object(
+                "name", name,
+                "kind", "response-content",
+                "codec", "json");
+        if (command.getHeader() != null && command.getHeader().length > 0) {
+            fixture.put("headerHex", hex(command.getHeader()));
+        }
+        fixture.put("contentHex", hex(command.getContent()));
+        fixture.put("want", want);
+        writeFixture(outputDir, fileName, fixture);
     }
 
     private static void writeResponseSuccessFixture(Path outputDir) throws IOException {

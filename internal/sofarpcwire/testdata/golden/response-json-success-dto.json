@@ -1,0 +1,32 @@
+{
+  "codec" : "json",
+  "contentHex" : "7b2273756363657373223a747275652c226d657373616765223a226f6b2de4b8ad5c75443833445c7544453030222c227072696d617279223a7b22636f6465223a227072696d617279222c22616d6f756e74223a313030302e35302c22737461747573223a22414354495645227d2c226974656d73223a5b7b22636f6465223a227072696d617279222c22616d6f756e74223a313030302e35302c22737461747573223a22414354495645227d5d2c226974656d4279436f6465223a7b227072696d617279223a7b22636f6465223a227072696d617279222c22616d6f756e74223a313030302e35302c22737461747573223a22414354495645227d7d2c22636f756e74223a393030373139393235343734303939332c22737461747573223a22414354495645227d",
+  "kind" : "response-content",
+  "name" : "Java JSON-encoded success response with DTO, enum, BigDecimal, list, map and an unsafe integer",
+  "want" : {
+    "isError" : false,
+    "resultJson" : {
+      "count" : "9007199254740993",
+      "itemByCode" : {
+        "primary" : {
+          "amount" : 1000.50,
+          "code" : "primary",
+          "status" : "ACTIVE"
+        }
+      },
+      "items" : [ {
+        "amount" : 1000.50,
+        "code" : "primary",
+        "status" : "ACTIVE"
+      } ],
+      "message" : "ok-中😀",
+      "primary" : {
+        "amount" : 1000.50,
+        "code" : "primary",
+        "status" : "ACTIVE"
+      },
+      "status" : "ACTIVE",
+      "success" : true
+    }
+  }
+}
