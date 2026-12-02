@@ -38,6 +38,7 @@ public final class WireFixtureGenerator {
         writeListFirstSharedReferenceFixture(outputDir);
         writeResponseErrorFixture(outputDir);
         writeRemoteExceptionFixture(outputDir);
+        writeBusinessExceptionFixtures(outputDir);
         if (!JsonBoltBridge.serializerAvailable()) {
             System.err.println("json serializer is not registered in this SOFARPC version; skipping JSON fixtures");
             return;
@@ -234,6 +235,43 @@ public final class WireFixtureGenerator {
                         "isError", true,
                         "errorMsg", "fixture remote failure",
                         "appResponseType", "java.lang.IllegalStateException",
+                        "remoteExceptionType", "java.lang.IllegalStateException")));
+    }
+
+    // A provider method that throws answers with a normal SofaResponse whose
+    // appResponse is the Throwable; the Java client rethrows it. Throwable's
+    // own cause field points back at the exception until a cause is set.
+    private static void writeBusinessExceptionFixtures(Path outputDir) throws IOException {
+        IllegalStateException exception = new IllegalStateException("fixture business failure");
+        exception.setStackTrace(new StackTraceElement[0]);
+        SofaResponse response = new SofaResponse();
+        response.setAppResponse(exception);
+        response.addResponseProp("traceId", "fixture-business-trace");
+
+        writeFixture(outputDir, "response-business-exception.json", object(
+                "name", "Java-encoded business exception thrown by the provider method",
+                "description", "SofaResponse with isError=false and the throwable as appResponse",
+                "kind", "response-content",
+                "contentHex", hex(encode(response)),
+                "want", object(
+                        "isError", true,
+                        "errorMsg", "fixture business failure",
+                        "remoteExceptionType", "java.lang.IllegalStateException",
+                        "responseProps", object("traceId", "fixture-business-trace"))));
+
+        IllegalStateException silent = new IllegalStateException();
+        silent.setStackTrace(new StackTraceElement[0]);
+        SofaResponse silentResponse = new SofaResponse();
+        silentResponse.setAppResponse(silent);
+
+        writeFixture(outputDir, "response-business-exception-no-message.json", object(
+                "name", "Java-encoded business exception without a message",
+                "description", "The exception's cause is itself, so the message falls back to the type alone",
+                "kind", "response-content",
+                "contentHex", hex(encode(silentResponse)),
+                "want", object(
+                        "isError", true,
+                        "errorMsg", "java.lang.IllegalStateException",
                         "remoteExceptionType", "java.lang.IllegalStateException")));
     }
 
