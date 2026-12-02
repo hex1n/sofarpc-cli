@@ -64,6 +64,15 @@ All notable changes to this project are recorded here.
   as `null`. A malformed wrapper is rejected at encode time instead of being
   sent as a null-producing object.
 
+### Fixed
+
+- A business exception thrown by a provider method on the `hessian2` path is
+  now reported as `runtime.rejected` with the exception's message and
+  `responseProps.remoteExceptionType`, as the SOFARPC Java client rethrows it.
+  It used to fail as `runtime.deserialize-failed` with "format value cycle
+  detected at result.fields.cause", because a Java exception's `cause` points
+  at itself when no cause is set.
+
 ### Removed
 
 - Retired the registry target configuration surface. `.sofarpc` config

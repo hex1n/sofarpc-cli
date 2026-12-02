@@ -1,6 +1,9 @@
 package sofarpcwire
 
-import "fmt"
+import (
+	"fmt"
+	"reflect"
+)
 
 // response.go holds the Sofa-layer adapters that sit on top of the
 // Hessian decoder. They interpret a generic decoded value (either a
@@ -48,7 +51,30 @@ func decodeSofaResponse(content []byte) (DecodedResponse, error) {
 	if errorMsg, ok := fields["errorMsg"].(string); ok {
 		resp.ErrorMsg = errorMsg
 	}
+	// A provider method that throws answers isError=false with the
+	// Throwable as appResponse, and the Java client rethrows it. Report it
+	// the same way rather than as a result: its cause field points back at
+	// the exception itself, so it is not a value a caller can read anyway.
+	if !resp.IsError {
+		if appFields, appType, ok := typedObject(resp.AppResponse); ok && isJavaThrowable(appFields) {
+			thrown := decodeRemoteException(appType, appFields)
+			for key, value := range resp.ResponseProps {
+				if _, set := thrown.ResponseProps[key]; !set {
+					thrown.ResponseProps[key] = value
+				}
+			}
+			return thrown, nil
+		}
+	}
 	return resp, nil
+}
+
+// isJavaThrowable recognizes a decoded java.lang.Throwable subclass by the
+// fields Throwable itself declares, which Hessian writes for every subclass.
+func isJavaThrowable(fields map[string]any) bool {
+	_, hasMessage := fields["detailMessage"]
+	_, hasStack := fields["stackTrace"]
+	return hasMessage && hasStack
 }
 
 func typedObject(value any) (map[string]any, string, bool) {
@@ -142,6 +168,10 @@ func nestedTypeField(fields map[string]any, key string) string {
 	}
 	obj, ok := raw.(map[string]any)
 	if !ok {
+		return ""
+	}
+	// Throwable marks "no cause" by pointing cause at itself.
+	if nested, ok := obj["fields"].(map[string]any); ok && reflect.ValueOf(nested).Pointer() == reflect.ValueOf(fields).Pointer() {
 		return ""
 	}
 	typeName, _ := obj["type"].(string)

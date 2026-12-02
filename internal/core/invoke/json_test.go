@@ -360,6 +360,44 @@ func TestExecuteJSONBusinessErrorCarriesProviderMessage(t *testing.T) {
 	}
 }
 
+// The hessian2 counterpart: a thrown exception arrives as a successful
+// SofaResponse whose appResponse is the Throwable. It used to reach the result
+// formatter and fail on the exception's self-referencing cause.
+func TestExecuteHessianBusinessExceptionCarriesProviderMessage(t *testing.T) {
+	raw, err := os.ReadFile("../../sofarpcwire/testdata/golden/response-business-exception.json")
+	if err != nil {
+		t.Fatalf("read golden fixture: %v", err)
+	}
+	var fixture struct {
+		ContentHex string `json:"contentHex"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("parse golden fixture: %v", err)
+	}
+	content, err := hex.DecodeString(fixture.ContentHex)
+	if err != nil {
+		t.Fatalf("decode fixture hex: %v", err)
+	}
+	directURL, _ := fakeCodecServer(t, jsonServerReply{
+		codec:   boltclient.CodecHessian2,
+		class:   sofarpcwire.ResponseClass,
+		content: content,
+	})
+
+	outcome, err := Execute(context.Background(), jsonExecPlan(directURL, target.SerializationHessian2), "invoke")
+	ecerr := assertErrcode(t, err, errcode.InvocationRejected)
+	if ecerr.Message != "fixture business failure" {
+		t.Fatalf("message = %q", ecerr.Message)
+	}
+	if ecerr.Hint != nil {
+		t.Fatalf("a business exception is not a serialization problem, got hint %+v", ecerr.Hint)
+	}
+	props, _ := outcome.Diagnostics["responseProps"].(map[string]string)
+	if props["remoteExceptionType"] != "java.lang.IllegalStateException" || props["traceId"] != "fixture-business-trace" {
+		t.Fatalf("responseProps = %#v", props)
+	}
+}
+
 // The provider's remoting layer answers in Hessian when its serializer fails.
 // The exception content is the Java-produced throwable from the wire golden
 // fixture; the status decides which advice the caller gets.
