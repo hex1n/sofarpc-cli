@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"sort"
 	"time"
@@ -24,6 +25,15 @@ const (
 	// SOFARPC's higher-level serializer constants such as
 	// SERIALIZE_CODE_HESSIAN2 = 4.
 	CodecHessian2 byte = 1
+	// CodecJSON is the code SOFARPC registers its Jackson serializer under
+	// (@Extension(value = "json", code = 12)).
+	CodecJSON byte = 12
+
+	// Response statuses the provider's remoting layer sets when the SOFARPC
+	// serializer fails: it could not encode the result, or could not decode
+	// the request.
+	StatusServerSerialException   uint16 = 0x0011
+	StatusServerDeserialException uint16 = 0x0012
 
 	requestHeaderLengthV1  = 22
 	responseHeaderLengthV1 = 20
@@ -168,6 +178,14 @@ func EncodeRequest(req Request) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode header: %w", err)
 	}
+	// The frame stores the header length in 16 bits, and the Java decoder
+	// reads them as a signed short: past 32767 the provider sees a negative
+	// length, skips the header and misreads the rest of the stream. A JSON
+	// request carries invocation properties in the header, so caller-sized
+	// values land here.
+	if len(headerBytes) > math.MaxInt16 {
+		return nil, fmt.Errorf("encode header: %d bytes exceeds the BOLT header limit of %d", len(headerBytes), math.MaxInt16)
+	}
 	contentBytes := req.Content
 	timeoutMs := durationMilliseconds(req.Timeout)
 
@@ -217,10 +235,6 @@ func ReadResponseWithLimit(r io.Reader, maxBodyBytes int64) (Response, error) {
 	if fixed[4] != CmdVersion {
 		return Response{}, fmt.Errorf("unexpected response command version %d", fixed[4])
 	}
-	if fixed[9] != CodecHessian2 {
-		return Response{}, fmt.Errorf("unexpected response codec %d", fixed[9])
-	}
-
 	classLen := binary.BigEndian.Uint16(fixed[12:14])
 	headerLen := binary.BigEndian.Uint16(fixed[14:16])
 	contentLen := binary.BigEndian.Uint32(fixed[16:20])

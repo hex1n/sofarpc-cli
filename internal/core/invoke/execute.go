@@ -65,10 +65,10 @@ func Execute(ctx context.Context, plan Plan, phase string) (Outcome, error) {
 }
 
 func unsupportedTargetError(phase string, plan Plan) *errcode.Error {
-	message := fmt.Sprintf("pure-Go invoke supports only direct+bolt+hessian2; got mode=%s protocol=%s serialization=%s",
+	message := fmt.Sprintf("pure-Go invoke supports only direct+bolt with hessian2 or json serialization; got mode=%s protocol=%s serialization=%s",
 		plan.Target.Mode, plan.Target.Protocol, plan.Target.Serialization)
 	if target.IsTRDirectURL(plan.Target.DirectURL) {
-		message = "directUrl uses the tr:// scheme. Pure-Go invoke supports only direct+bolt+hessian2."
+		message = "directUrl uses the tr:// scheme. Pure-Go invoke supports only direct+bolt with hessian2 or json serialization."
 	}
 	return errcode.New(errcode.InvocationRejected, phase, message).
 		WithHint("sofarpc_target", map[string]any{"explain": true},

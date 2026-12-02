@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/hex1n/sofarpc-cli/internal/boltclient"
 )
 
 const (
@@ -21,9 +23,13 @@ type goldenWireFixture struct {
 	Name        string            `json:"name"`
 	Description string            `json:"description,omitempty"`
 	Kind        string            `json:"kind"`
+	Codec       string            `json:"codec,omitempty"`
+	HeaderHex   string            `json:"headerHex,omitempty"`
 	ContentHex  string            `json:"contentHex"`
 	Want        goldenFixtureWant `json:"want"`
 }
+
+const goldenCodecJSON = "json"
 
 type goldenFixtureWant struct {
 	IsError             *bool             `json:"isError,omitempty"`
@@ -37,6 +43,8 @@ type goldenFixtureWant struct {
 	ParamTypes          []string          `json:"paramTypes,omitempty"`
 	TargetServiceUnique string            `json:"targetServiceUniqueName,omitempty"`
 	RequestBaggage      map[string]string `json:"requestBaggage,omitempty"`
+	TraceContext        map[string]string `json:"traceContext,omitempty"`
+	ResultJSON          json.RawMessage   `json:"resultJson,omitempty"`
 	ArgsJSON            json.RawMessage   `json:"argsJson,omitempty"`
 	RealizedArgsJSON    json.RawMessage   `json:"realizedArgsJson,omitempty"`
 }
@@ -53,14 +61,22 @@ func TestJavaGoldenWireFixtures(t *testing.T) {
 
 	var sawRequest bool
 	var sawResponse bool
+	var sawJSONRequest bool
+	var sawJSONResponse bool
 	for _, path := range paths {
 		path := path
 		fixture := loadGoldenFixture(t, path)
+		isJSON := fixture.Codec == goldenCodecJSON
+		if fixture.Codec != "" && !isJSON {
+			t.Fatalf("%s: unknown fixture codec %q", path, fixture.Codec)
+		}
 		switch fixture.Kind {
 		case goldenKindRequestContent:
-			sawRequest = true
+			sawRequest = sawRequest || !isJSON
+			sawJSONRequest = sawJSONRequest || isJSON
 		case goldenKindResponseContent:
-			sawResponse = true
+			sawResponse = sawResponse || !isJSON
+			sawJSONResponse = sawJSONResponse || isJSON
 		default:
 			t.Fatalf("%s: unknown fixture kind %q", path, fixture.Kind)
 		}
@@ -74,10 +90,14 @@ func TestJavaGoldenWireFixtures(t *testing.T) {
 			if len(content) == 0 {
 				t.Fatal("contentHex decoded to empty content")
 			}
-			switch fixture.Kind {
-			case goldenKindRequestContent:
+			switch {
+			case fixture.Kind == goldenKindRequestContent && isJSON:
+				assertGoldenJSONRequestFixture(t, fixture)
+			case fixture.Kind == goldenKindRequestContent:
 				assertGoldenRequestFixture(t, fixture.Want)
-			case goldenKindResponseContent:
+			case isJSON:
+				assertGoldenJSONResponse(t, fixture, content)
+			default:
 				resp, err := DecodeResponse(content)
 				if err != nil {
 					t.Fatalf("DecodeResponse: %v", err)
@@ -91,6 +111,104 @@ func TestJavaGoldenWireFixtures(t *testing.T) {
 	}
 	if !sawResponse {
 		t.Fatal("missing response-content golden fixture")
+	}
+	// A SOFARPC version without the json serializer generates no JSON
+	// responses, so only the committed baseline is held to JSON coverage; a
+	// compatibility run checks whatever its version produced.
+	if strings.TrimSpace(os.Getenv("SOFARPCWIRE_GOLDEN_DIR")) == "" {
+		if !sawJSONRequest {
+			t.Fatal("missing json request-content golden fixture")
+		}
+		if !sawJSONResponse {
+			t.Fatal("missing json response-content golden fixture")
+		}
+	}
+}
+
+// assertGoldenJSONRequestFixture checks that the committed fixture is what the
+// Java verifier needs to decode it as a provider would: the BOLT header that
+// names the service and method, and the expectations it compares against.
+func assertGoldenJSONRequestFixture(t *testing.T, fixture goldenWireFixture) {
+	t.Helper()
+	rawHeader, err := hex.DecodeString(fixture.HeaderHex)
+	if err != nil {
+		t.Fatalf("decode headerHex: %v", err)
+	}
+	header, err := boltclient.DecodeSimpleMap(rawHeader)
+	if err != nil {
+		t.Fatalf("decode header: %v", err)
+	}
+	want := fixture.Want
+	if header["sofa_head_target_service"] != want.TargetServiceUnique || want.TargetServiceUnique == "" {
+		t.Fatalf("header target service = %q, want.targetServiceUniqueName = %q", header["sofa_head_target_service"], want.TargetServiceUnique)
+	}
+	if header["sofa_head_method_name"] != want.Method || want.Method == "" {
+		t.Fatalf("header method = %q, want.method = %q", header["sofa_head_method_name"], want.Method)
+	}
+	if strings.TrimSpace(want.Service) == "" || len(want.ParamTypes) == 0 {
+		t.Fatal("json request-content want.service and want.paramTypes are required")
+	}
+	trimmed := bytes.TrimSpace(want.RealizedArgsJSON)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		t.Fatal("json request-content want.realizedArgsJson is required")
+	}
+	if _, err := decodeGoldenJSON(trimmed); err != nil {
+		t.Fatalf("json request-content want.realizedArgsJson is not valid JSON: %v", err)
+	}
+}
+
+// assertGoldenJSONResponse decodes a Java JSON-encoded response frame and
+// compares the tool-output value exactly: JSON has no Java type names to
+// tolerate, so want.resultJson is the whole expected result.
+func assertGoldenJSONResponse(t *testing.T, fixture goldenWireFixture, content []byte) {
+	t.Helper()
+	rawHeader, err := hex.DecodeString(fixture.HeaderHex)
+	if err != nil {
+		t.Fatalf("decode headerHex: %v", err)
+	}
+	header, err := boltclient.DecodeSimpleMap(rawHeader)
+	if err != nil {
+		t.Fatalf("decode header: %v", err)
+	}
+	decoded, err := decodeBoltResponse(boltclient.CodecJSON, boltclient.Response{
+		Codec:   boltclient.CodecJSON,
+		Header:  header,
+		Content: content,
+	})
+	if err != nil {
+		t.Fatalf("decodeBoltResponse: %v", err)
+	}
+
+	want := fixture.Want
+	if want.IsError == nil {
+		t.Fatal("json response-content want.isError is required")
+	}
+	if decoded.IsError != *want.IsError {
+		t.Fatalf("IsError = %v, want %v", decoded.IsError, *want.IsError)
+	}
+	if decoded.ErrorMsg != want.ErrorMsg {
+		t.Fatalf("ErrorMsg = %q, want %q", decoded.ErrorMsg, want.ErrorMsg)
+	}
+	if *want.IsError {
+		return
+	}
+	if len(bytes.TrimSpace(want.ResultJSON)) == 0 {
+		t.Fatal("json response-content want.resultJson is required for a success response")
+	}
+	expected, err := decodeGoldenJSON(want.ResultJSON)
+	if err != nil {
+		t.Fatalf("want.resultJson is not valid JSON: %v", err)
+	}
+	result, err := decoded.Result()
+	if err != nil {
+		t.Fatalf("Result: %v", err)
+	}
+	actual, err := normalizeGoldenJSON(result)
+	if err != nil {
+		t.Fatalf("canonicalize result: %v", err)
+	}
+	if !reflect.DeepEqual(expected, actual) {
+		t.Fatalf("result mismatch\nexpected:\n%s\nactual:\n%s", prettyGoldenJSON(expected), prettyGoldenJSON(actual))
 	}
 }
 

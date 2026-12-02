@@ -28,7 +28,7 @@ Everything else exists only to make that loop reliable for agents.
    `cmd/sofarpc-mcp`. The `call` subcommand gives humans and scripts a
    one-shot invoke path over the same core pipeline and guardrails.
 3. **Pure-Go invoke path.** Direct invocation is implemented in Go for
-   `direct + bolt + hessian2`.
+   `direct + bolt`, carrying `hessian2` (the default) or `json` content.
 4. **Source-first contract guidance, mandatory execution.** `describe`
    should work from local Java sources when they exist, but invoke must remain
    usable in trusted mode without any local contract cache requirement.
@@ -164,7 +164,9 @@ Built-in defaults:
 - `directUrl != ""` -> `direct`
 - otherwise -> unresolved target
 
-The pure-Go mainline executes only `direct` targets (`bolt + hessian2`).
+The pure-Go mainline executes only `direct` targets (`bolt` with `hessian2`
+or `json` serialization). `serialization` is never probed or switched
+automatically: a call runs with the value the target resolved to.
 Registry-based resolution is not part of the tool surface. Every entrypoint
 rejects a `registryAddress`/`registryProtocol` rather than silently ignoring
 it:
@@ -447,6 +449,24 @@ those canonical payloads into Hessian-ready Java collection/object adapters.
 Trusted mode deliberately skips semantic normalization. In trusted mode the
 caller owns the exact Java payload shape.
 
+A plan built for a `json` target uses a different canonical shape, because the
+provider binds JSON to the declared parameter types and cannot be told which
+class to build:
+
+- objects carry no `@type`, and an enum is its constant name
+- an explicit `@type` naming a subtype of the declared type is rejected, as is
+  a project class named in a slot declared `Object`; tags that name no class
+  to build (`java.lang.Object`, a wildcard, a map implementation) are dropped
+- the `java.lang.Long`, `java.math.BigInteger` and `java.math.BigDecimal`
+  wrappers stay in the plan and are folded when the request is encoded: the
+  first two into number literals, `BigDecimal` into a string, since the
+  provider reads a fractional number through a double
+- trusted mode drops `@type` from objects and keeps the wrappers; with no
+  contract an enum cannot be told from an object, so the caller passes the
+  constant name
+
+See [ADR 0004](adr/0004-bolt-json-serialization.md).
+
 Session capture is an MCP-layer retention step after plan building; it does not
 change the plan itself.
 
@@ -469,14 +489,19 @@ Key plan fields:
 
 ### 8.2 Execution rule
 
-The pure-Go mainline supports one concrete invoke shape:
+The pure-Go mainline supports one transport with two content codecs:
 
 - `mode = direct`
 - `protocol = bolt`
-- `serialization = hessian2`
+- `serialization = hessian2` or `json`
 
 If a call does not fit that shape, it is outside the mainline architecture
 described here.
+
+With `json` the provider finds the method by name alone and refuses a void
+method, so execution rejects a contract-resolved plan whose method name is
+overloaded or whose return type is `void`. A trusted plan carries no contract
+and is not checked.
 
 `tr://` selects TR explicitly. Preflight and execution reject that scheme
 before dialing, including when `protocol` is `bolt`. The separate TCP
@@ -568,6 +593,20 @@ sequenceDiagram
   to the agent is the one to search provider logs by. Providers without
   SOFATracer carry the map and ignore it.
 - `SofaResponse` decoding into JSON-friendly data
+- the `json` content codec: a request whose content is the argument values
+  alone, with the trace context and request baggage flattened into BOLT header
+  keys (`rpc_trace_context.<key>`, `rpc_req_baggage.<key>`) and no
+  generic-invoke markers; and a response read from its bare value plus the
+  `sofa_head_response_error` header
+- choosing the response decoder by the codec the response frame declares: a
+  provider answers a JSON request in JSON, but reports a remoting-layer failure
+  as a Hessian-encoded exception; it never answers a Hessian request in JSON,
+  so that pairing is rejected
+
+A JSON response carries no Java type names. An integer outside JavaScript's
+safe range, and a decimal a double would read as a different value, is
+returned as its decimal string; an error is the provider's
+message only, without the exception class or stack trace.
 
 Direct-path diagnostics include:
 
@@ -693,7 +732,7 @@ The pure-Go mainline deliberately does not include:
 - a required repo-local project manifest beyond optional `.sofarpc/` target defaults
 - a local contract persistence format as an architectural prerequisite
 - a larger MCP tool surface for every sub-step
-- non-generic invoke modes
+- invoke modes that need Java classes on the caller's side
 - pure-Go registry resolution
 - durable session storage
 

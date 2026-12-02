@@ -47,7 +47,7 @@ type DirectExecution struct {
 }
 
 // ExecuteDirectIfPossible runs a plan through the pure-Go direct
-// transport when the target is direct+bolt+hessian2. Unsupported targets
+// transport when the target is a supported direct+bolt shape. Unsupported targets
 // return Handled=false so callers can fall back to the worker path.
 func ExecuteDirectIfPossible(ctx context.Context, plan Plan, phase string) (DirectExecution, error) {
 	if !target.SupportsDirectBolt(plan.Target) {
@@ -87,13 +87,14 @@ func ExecuteDirectIfPossible(ctx context.Context, plan Plan, phase string) (Dire
 	// payloads, so baking an identity into one would make every replay
 	// land on the same trace id in provider logs.
 	trace := sofarpcwire.NewTraceContext()
+	codec := requestCodec(plan.Target)
 
 	// These describe the attempt rather than its outcome, so they are
 	// built before the wire call: a timeout is exactly when the caller
 	// needs traceId to find the request in the provider's logs.
 	diagnostics["dialTarget"] = addr
 	diagnostics["requestId"] = requestID
-	diagnostics["requestCodec"] = boltclient.CodecHessian2
+	diagnostics["requestCodec"] = codec
 	diagnostics["traceId"] = trace.TraceID
 	diagnostics["maxResponseBytes"] = maxResponseBytes
 
@@ -109,7 +110,7 @@ func ExecuteDirectIfPossible(ctx context.Context, plan Plan, phase string) (Dire
 		Trace:          trace,
 	}, sofarpcwire.DirectInvokeOptions{
 		Addr:             addr,
-		Codec:            boltclient.CodecHessian2,
+		Codec:            codec,
 		Timeout:          timeout,
 		ConnectTimeout:   connectTimeout,
 		RequestID:        requestID,
@@ -153,14 +154,14 @@ func ExecuteDirectIfPossible(ctx context.Context, plan Plan, phase string) (Dire
 		if msg == "" {
 			msg = "remote response flagged isError=true"
 		}
-		return execution, errcode.New(errcode.InvocationRejected, phase, msg)
+		return execution, remoteRejection(phase, plan, codec, result.Response.ResponseStatus, msg)
 	}
 	if msg := strings.TrimSpace(result.Decoded.ErrorMsg); msg != "" {
 		diagnostics["stage"] = "response"
 		return execution, errcode.New(errcode.InvocationRejected, phase, msg)
 	}
 
-	formatted, err := sofarpcwire.FormatValueSafe(result.Decoded.AppResponse)
+	formatted, err := result.Decoded.Result()
 	if err != nil {
 		return execution, errcode.New(errcode.DeserializeFailed, phase,
 			fmt.Sprintf("format SOFARPC response: %v", err))
@@ -169,6 +170,35 @@ func ExecuteDirectIfPossible(ctx context.Context, plan Plan, phase string) (Dire
 	diagnostics["stage"] = "complete"
 	execution.Result = formatted
 	return execution, nil
+}
+
+// requestCodec maps the plan's serialization to the BOLT codec byte. Callers
+// reach it only after target.SupportsDirectBolt accepted the target.
+func requestCodec(cfg target.Config) byte {
+	if target.WireSerialization(cfg) == target.SerializationJSON {
+		return boltclient.CodecJSON
+	}
+	return boltclient.CodecHessian2
+}
+
+// remoteRejection reports an error the provider answered with. For a JSON
+// request the BOLT status says which side of the provider's serializer
+// failed, and the two cases need opposite advice: a request it could not
+// decode never ran, a result it could not encode already did.
+func remoteRejection(phase string, plan Plan, codec byte, status uint16, msg string) *errcode.Error {
+	rejected := errcode.New(errcode.InvocationRejected, phase, msg)
+	if codec != boltclient.CodecJSON {
+		return rejected
+	}
+	switch status {
+	case boltclient.StatusServerDeserialException:
+		return rejected.WithHint("sofarpc_describe", describeHintArgs(plan.Service, plan.Method),
+			"the provider could not decode the JSON request and did not run the method: match args to the declared parameter types using Jackson property names; a provider without the json serializer, or one that accepts a single parameter only, needs a target whose serialization is hessian2")
+	case boltclient.StatusServerSerialException:
+		return rejected.WithHint("sofarpc_target", map[string]any{"explain": true},
+			"the provider ran the method but could not JSON-encode its result (older providers cannot encode a null return): do not retry a side-effecting call; call this method through a target whose serialization is hessian2")
+	}
+	return rejected
 }
 
 func maxResponseBytesFromEnv() int64 {
@@ -211,6 +241,12 @@ func classifyDirectInvokeError(phase, directURL string, err error) *errcode.Erro
 		return errcode.New(errcode.TargetConnectFailed, phase, human).
 			WithHint("sofarpc_target", map[string]any{"explain": true},
 				"inspect the resolved direct target and reachability")
+	case strings.Contains(msg, "bolt header limit"):
+		// Only invocation properties scale the header: a JSON request
+		// carries them there instead of in the content.
+		return errcode.New(errcode.ArgsInvalid, phase, human).
+			WithHint("sofarpc_doctor", nil,
+				"shrink the invocationProperties values; a json target sends them in the BOLT header")
 	case strings.Contains(msg, "hessian"),
 		strings.Contains(msg, "encode"),
 		strings.Contains(msg, "serialize"),

@@ -3,7 +3,7 @@
 Agent-first local MCP server for SOFARPC generic invoke.
 
 - Design: [docs/architecture.md](./docs/architecture.md)
-- Mainline: pure-Go `direct + bolt + hessian2`
+- Mainline: pure-Go `direct + bolt`, with `hessian2` (default) or `json` serialization
 - Entry point: `cmd/sofarpc-mcp`
 
 ## MCP tools
@@ -214,9 +214,38 @@ in `.sofarpc/config.local.json`:
 
 Do not set `mode` in project config. It is derived from the resolved
 `directUrl`, which selects direct mode; lower-priority endpoint values are
-ignored. The pure-Go mainline executes only direct `bolt + hessian2` targets —
+ignored. The pure-Go mainline executes only direct `bolt` targets with
+`hessian2` or `json` serialization —
 `registryAddress`/`registryProtocol` are not accepted and a config carrying
 either is rejected as an unknown field.
+
+### JSON serialization
+
+Set `"serialization": "json"` for a provider called with SOFARPC's Jackson
+serializer. It is never selected or retried automatically. The provider binds
+JSON to the method's declared parameter types, so a JSON call differs from a
+`hessian2` call:
+
+- Arguments are plain JSON: no `@type` on objects, an enum as its constant
+  name. An `@type` naming a subtype, or a project class in a field declared
+  `Object`, is rejected.
+- A `BigDecimal` travels as a string, because the provider reads a bare
+  fractional number through a double. Contract-assisted planning does this
+  for declared `BigDecimal` fields; in trusted mode send a decimal string or
+  the `{"@type":"java.math.BigDecimal","value":"..."}` wrapper yourself.
+- An overloaded method name and a `void` method cannot be called; call those
+  through a profile or project config whose `serialization` is `hessian2`.
+- Invocation properties travel in the BOLT header, which a provider limits to
+  32767 bytes.
+- A result has no Java type names. An integer outside JavaScript's safe range,
+  and a decimal a double cannot hold exactly enough to read back (a long
+  `BigDecimal`), come back as strings. An error is the provider's message only.
+- Property names follow Jackson's bean rules rather than field names.
+
+Provider support varies by SOFARPC version: the serializer exists from 5.5.0,
+takes more than one parameter from 5.6.5, handles `List`/`Map` parameters
+from 5.7.1, and can return `null` from 5.9.0. See
+[ADR 0004](./docs/adr/0004-bolt-json-serialization.md).
 
 The invocation path rejects `tr://` before dialing, including when the
 configured `protocol` is `bolt`. The TCP probe in `sofarpc_target` checks

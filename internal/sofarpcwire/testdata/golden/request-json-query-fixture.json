@@ -1,0 +1,59 @@
+{
+  "name": "Go-encoded JSON query request with DTO, BigDecimal, unsafe long and list",
+  "kind": "request-content",
+  "codec": "json",
+  "headerHex": "000000157270635f7265715f626167676167652e726f75746500000004626c7565000000167270635f7265715f626167676167652e74656e616e7400000003646576000000167270635f74726163655f636f6e746578742e73616d7000000004747275650000001f7270635f74726163655f636f6e746578742e736f666143616c6c65724170700000000b736f66617270632d636c690000001e7270635f74726163655f636f6e746578742e736f666143616c6c657249700000000831302e302e302e310000001b7270635f74726163655f636f6e746578742e736f6661527063496400000001300000001d7270635f74726163655f636f6e746578742e736f6661547261636549640000001e30613030303030313137303030303030303030303031303030313233343500000007736572766963650000001d636f6d2e6578616d706c652e466978747572654661636164653a312e3000000015736f66615f686561645f6d6574686f645f6e616d6500000005717565727900000018736f66615f686561645f7461726765745f736572766963650000001d636f6d2e6578616d706c652e466978747572654661636164653a312e30",
+  "contentHex": "5b7b22616d6f756e74223a22313030302e3530222c226964223a393030373139393235343734303939332c226974656d73223a5b7b22636f6465223a227072696d617279222c22737461747573223a22414354495645227d5d2c22737461747573223a22414354495645227d2c5b22e4b8adf09f9880225d5d",
+  "want": {
+    "service": "com.example.FixtureFacade",
+    "method": "query",
+    "paramTypes": [
+      "com.example.FixtureRequest",
+      "java.util.List"
+    ],
+    "targetServiceUniqueName": "com.example.FixtureFacade:1.0",
+    "requestBaggage": {
+      "route": "blue",
+      "tenant": "dev"
+    },
+    "traceContext": {
+      "samp": "true",
+      "sofaCallerApp": "sofarpc-cli",
+      "sofaCallerIp": "10.0.0.1",
+      "sofaRpcId": "0",
+      "sofaTraceId": "0a0000011700000000000100012345"
+    },
+    "realizedArgsJson": [
+      {
+        "type": "com.example.FixtureRequest",
+        "fields": {
+          "amount": {
+            "type": "java.math.BigDecimal",
+            "value": "1000.50"
+          },
+          "id": 9007199254740993,
+          "items": {
+            "type": "java.util.ArrayList",
+            "items": [
+              {
+                "type": "com.example.FixtureItem",
+                "fields": {
+                  "amount": null,
+                  "code": "primary",
+                  "status": "ACTIVE"
+                }
+              }
+            ]
+          },
+          "status": "ACTIVE"
+        }
+      },
+      {
+        "type": "java.util.ArrayList",
+        "items": [
+          "中😀"
+        ]
+      }
+    ]
+  }
+}

@@ -50,6 +50,19 @@ type DecodedResponse struct {
 	ErrorMsg      string
 	AppResponse   any
 	ResponseProps map[string]string
+
+	// plainJSON marks an AppResponse the JSON codec decoded: it is already
+	// tool-output JSON and must not go through the Hessian formatter, which
+	// would read a business field named "@type" as a Java class marker.
+	plainJSON bool
+}
+
+// Result returns the application value in the JSON shape tool output uses.
+func (r DecodedResponse) Result() (any, error) {
+	if r.plainJSON {
+		return r.AppResponse, nil
+	}
+	return FormatValueSafe(r.AppResponse)
 }
 
 type javaLinkedHashMap map[string]interface{}
@@ -78,15 +91,22 @@ func (j *javaArrayList) Set(values []interface{}) {
 	j.values = append([]interface{}(nil), values...)
 }
 
-func BuildGenericRequest(spec RequestSpec) (EncodedRequest, error) {
+func validateRequestSpec(spec RequestSpec) error {
 	if strings.TrimSpace(spec.Service) == "" {
-		return EncodedRequest{}, fmt.Errorf("service is required")
+		return fmt.Errorf("service is required")
 	}
 	if strings.TrimSpace(spec.Method) == "" {
-		return EncodedRequest{}, fmt.Errorf("method is required")
+		return fmt.Errorf("method is required")
 	}
 	if len(spec.ParamTypes) != len(spec.Args) {
-		return EncodedRequest{}, fmt.Errorf("paramTypes/args length mismatch: %d != %d", len(spec.ParamTypes), len(spec.Args))
+		return fmt.Errorf("paramTypes/args length mismatch: %d != %d", len(spec.ParamTypes), len(spec.Args))
+	}
+	return nil
+}
+
+func BuildGenericRequest(spec RequestSpec) (EncodedRequest, error) {
+	if err := validateRequestSpec(spec); err != nil {
+		return EncodedRequest{}, err
 	}
 
 	targetServiceUniqueName := TargetServiceUniqueName(spec.Service, spec.Version, spec.UniqueID)
@@ -131,29 +151,41 @@ func fixedGenericRequestProps() map[string]interface{} {
 }
 
 func addRequestBaggage(requestProps map[string]interface{}, baggage map[string]string) error {
+	normalized, err := normalizeRequestBaggage(baggage)
+	if err != nil || len(normalized) == 0 {
+		return err
+	}
+	requestBaggage := make(map[string]interface{}, len(normalized))
+	for key, value := range normalized {
+		requestBaggage[key] = value
+	}
+	requestProps[RequestBaggageKey] = requestBaggage
+	return nil
+}
+
+// normalizeRequestBaggage trims baggage keys and rejects the ones no codec
+// can carry: an empty key, or two keys that collide once trimmed.
+func normalizeRequestBaggage(baggage map[string]string) (map[string]string, error) {
 	if len(baggage) == 0 {
-		return nil
+		return nil, nil
 	}
 	keys := make([]string, 0, len(baggage))
 	for key := range baggage {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	seen := map[string]struct{}{}
-	requestBaggage := make(map[string]interface{}, len(baggage))
+	out := make(map[string]string, len(baggage))
 	for _, rawKey := range keys {
 		key := strings.TrimSpace(rawKey)
 		if err := validateRequestBaggageKey(key); err != nil {
-			return err
+			return nil, err
 		}
-		if _, ok := seen[key]; ok {
-			return fmt.Errorf("request baggage key %q is duplicated after trimming", key)
+		if _, ok := out[key]; ok {
+			return nil, fmt.Errorf("request baggage key %q is duplicated after trimming", key)
 		}
-		seen[key] = struct{}{}
-		requestBaggage[key] = baggage[rawKey]
+		out[key] = baggage[rawKey]
 	}
-	requestProps[RequestBaggageKey] = requestBaggage
-	return nil
+	return out, nil
 }
 
 // addTraceContext encodes the caller's trace so a SOFATracer-enabled

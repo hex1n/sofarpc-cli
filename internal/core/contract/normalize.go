@@ -16,6 +16,52 @@ import (
 // still replayable JSON-like data; sofarpcwire owns the later Hessian adapter
 // preparation step.
 func NormalizeArgs(paramTypes []string, args []any, store Store) ([]any, error) {
+	return normalizeArgs(paramTypes, args, store, shapeTyped)
+}
+
+// NormalizeJSONArgs normalizes args for a provider that binds JSON to the
+// declared parameter types, as SOFARPC's Jackson serializer does. The result
+// carries no "@type" on objects and renders an enum as its constant name,
+// because that provider cannot be told which Java class to build: an explicit
+// "@type" naming a subtype of the declared type is rejected rather than
+// silently dropped. Exact-number wrappers (Long, BigDecimal, BigInteger) stay
+// in the plan and are folded into number literals when the request is encoded.
+func NormalizeJSONArgs(paramTypes []string, args []any, store Store) ([]any, error) {
+	return normalizeArgs(paramTypes, args, store, shapePlain)
+}
+
+// PlainJSONArgs is NormalizeJSONArgs without a contract: every value is read
+// by its own shape, so it applies when the caller supplied the tuple directly.
+// With no class index an enum cannot be told from an object, so the caller
+// passes an enum as its constant name.
+func PlainJSONArgs(args []any) ([]any, error) {
+	if err := ValidateJSONNumberSafety(args); err != nil {
+		return nil, err
+	}
+	out := make([]any, len(args))
+	for i, arg := range args {
+		normalized, err := normalizeLoose(arg, nil, ClassLookup(nil), shapePlain)
+		if err != nil {
+			return nil, fmt.Errorf("arg %d: %w", i, err)
+		}
+		out[i] = normalized
+	}
+	return out, nil
+}
+
+// argShape selects the JSON shape normalization produces for user objects
+// and enums.
+type argShape int
+
+const (
+	// shapeTyped tags objects and enums with "@type", which Hessian needs to
+	// pick the Java class.
+	shapeTyped argShape = iota
+	// shapePlain leaves them untagged for a provider that binds by declared type.
+	shapePlain
+)
+
+func normalizeArgs(paramTypes []string, args []any, store Store, shape argShape) ([]any, error) {
 	if len(paramTypes) != len(args) {
 		return nil, fmt.Errorf("arity mismatch: got %d args for %d paramTypes", len(args), len(paramTypes))
 	}
@@ -29,7 +75,7 @@ func NormalizeArgs(paramTypes []string, args []any, store Store) ([]any, error) 
 	lookup := ClassLookup(store)
 	out := make([]any, len(args))
 	for i, arg := range args {
-		normalized, err := normalizeForType(ParseTypeSpec(paramTypes[i]), arg, store, lookup)
+		normalized, err := normalizeForType(ParseTypeSpec(paramTypes[i]), arg, store, lookup, shape)
 		if err != nil {
 			return nil, fmt.Errorf("arg %d (%s): %w", i, paramTypes[i], err)
 		}
@@ -38,18 +84,23 @@ func NormalizeArgs(paramTypes []string, args []any, store Store) ([]any, error) 
 	return out, nil
 }
 
-func normalizeForType(spec TypeSpec, raw any, store Store, lookup javatype.ClassLookup) (any, error) {
+func normalizeForType(spec TypeSpec, raw any, store Store, lookup javatype.ClassLookup, shape argShape) (any, error) {
 	if raw == nil {
 		return nil, nil
 	}
 	if spec.IsZero() {
-		return normalizeLoose(raw, store, lookup)
+		return normalizeLoose(raw, store, lookup, shape)
 	}
 	if spec.Wildcard != WildcardNone {
 		spec = spec.Effective()
 	}
 	if spec.Base == "" || spec.Base == "java.lang.Object" {
-		return normalizeLoose(raw, store, lookup)
+		if shape == shapePlain && spec.Base == "java.lang.Object" {
+			if err := rejectClassTagInObjectSlot(raw, lookup); err != nil {
+				return nil, err
+			}
+		}
+		return normalizeLoose(raw, store, lookup, shape)
 	}
 	if spec.ArrayDepth > 0 {
 		items, ok := sliceValues(raw)
@@ -59,7 +110,7 @@ func normalizeForType(spec TypeSpec, raw any, store Store, lookup javatype.Class
 		child := spec.Element()
 		out := make([]any, len(items))
 		for i, item := range items {
-			normalized, err := normalizeForType(child, item, store, lookup)
+			normalized, err := normalizeForType(child, item, store, lookup, shape)
 			if err != nil {
 				return nil, fmt.Errorf("element %d: %w", i, err)
 			}
@@ -69,27 +120,30 @@ func normalizeForType(spec TypeSpec, raw any, store Store, lookup javatype.Class
 	}
 
 	if isEnumType(spec.Base, store, lookup) {
-		return normalizeEnum(spec.Base, raw, store), nil
+		return normalizeEnum(spec.Base, raw, store, shape)
 	}
 
 	role := javatype.Classify(spec.Base, lookup)
 	switch role {
 	case javatype.RoleContainer:
 		if javatype.Placeholder(spec.Base) == javatype.PlaceholderMap {
-			return normalizeMap(spec, raw, store, lookup)
+			return normalizeMap(spec, raw, store, lookup, shape)
 		}
-		return normalizeCollection(spec, raw, store, lookup)
+		return normalizeCollection(spec, raw, store, lookup, shape)
 	case javatype.RolePassthrough:
 		return normalizeScalar(spec.Base, raw)
 	case javatype.RoleUserType:
 		if _, known := classFor(store, spec.Base); !known {
 			if value, ok := raw.(string); ok {
+				if shape == shapePlain {
+					return value, nil
+				}
 				return enumObject(spec.Base, value), nil
 			}
 		}
-		return normalizeObject(spec, raw, store, lookup)
+		return normalizeObject(spec, raw, store, lookup, shape)
 	default:
-		return normalizeLoose(raw, store, lookup)
+		return normalizeLoose(raw, store, lookup, shape)
 	}
 }
 
@@ -128,17 +182,17 @@ func isEnumType(base string, store Store, lookup javatype.ClassLookup) bool {
 	return false
 }
 
-func normalizeCollection(spec TypeSpec, raw any, store Store, lookup javatype.ClassLookup) (any, error) {
+func normalizeCollection(spec TypeSpec, raw any, store Store, lookup javatype.ClassLookup, shape argShape) (any, error) {
 	items, ok := sliceValues(raw)
 	if !ok {
 		return nil, fmt.Errorf("expected collection for %s, got %T", spec.Base, raw)
 	}
 	if len(spec.Args) == 0 {
-		return normalizeLoose(raw, store, lookup)
+		return normalizeLoose(raw, store, lookup, shape)
 	}
 	out := make([]any, len(items))
 	for i, item := range items {
-		normalized, err := normalizeForType(spec.Args[0], item, store, lookup)
+		normalized, err := normalizeForType(spec.Args[0], item, store, lookup, shape)
 		if err != nil {
 			return nil, fmt.Errorf("element %d: %w", i, err)
 		}
@@ -147,17 +201,22 @@ func normalizeCollection(spec TypeSpec, raw any, store Store, lookup javatype.Cl
 	return out, nil
 }
 
-func normalizeMap(spec TypeSpec, raw any, store Store, lookup javatype.ClassLookup) (any, error) {
+func normalizeMap(spec TypeSpec, raw any, store Store, lookup javatype.ClassLookup, shape argShape) (any, error) {
 	values, ok := stringMap(raw)
 	if !ok {
 		return nil, fmt.Errorf("expected object for %s, got %T", spec.Base, raw)
 	}
 	if len(spec.Args) < 2 {
-		return normalizeLoose(values, store, lookup)
+		return normalizeLoose(values, store, lookup, shape)
 	}
 	out := make(map[string]any, len(values))
 	for key, value := range values {
-		normalized, err := normalizeForType(spec.Args[1], value, store, lookup)
+		// Jackson builds the declared map type, so a tag here only
+		// names an implementation; as an entry it would be sent as data.
+		if shape == shapePlain && isTypeTag(key, value) {
+			continue
+		}
+		normalized, err := normalizeForType(spec.Args[1], value, store, lookup, shape)
 		if err != nil {
 			return nil, fmt.Errorf("map value %q: %w", key, err)
 		}
@@ -166,7 +225,7 @@ func normalizeMap(spec TypeSpec, raw any, store Store, lookup javatype.ClassLook
 	return out, nil
 }
 
-func normalizeObject(spec TypeSpec, raw any, store Store, lookup javatype.ClassLookup) (any, error) {
+func normalizeObject(spec TypeSpec, raw any, store Store, lookup javatype.ClassLookup, shape argShape) (any, error) {
 	values, ok := stringMap(raw)
 	if !ok {
 		return nil, fmt.Errorf("expected object for %s, got %T", spec.Base, raw)
@@ -178,10 +237,16 @@ func normalizeObject(spec TypeSpec, raw any, store Store, lookup javatype.ClassL
 		if err := validateExplicitType(spec.Base, typeName, store); err != nil {
 			return nil, err
 		}
+		if shape == shapePlain && !sameStoreType(spec.Base, typeName, store) {
+			return nil, fmt.Errorf("explicit @type %q cannot be sent with json serialization: the provider builds the declared type %s and cannot be told to build a subtype",
+				typeName, strings.TrimSpace(spec.Base))
+		}
 	}
 	fieldTypes := resolvedFieldMap(store, storeTypeName(typeName, store))
 	out := make(map[string]any, len(values)+1)
-	out["@type"] = wireTypeName(typeName, store)
+	if shape == shapeTyped {
+		out["@type"] = wireTypeName(typeName, store)
+	}
 
 	for key, value := range values {
 		if key == "@type" {
@@ -189,14 +254,14 @@ func normalizeObject(spec TypeSpec, raw any, store Store, lookup javatype.ClassL
 		}
 		field, ok := fieldTypes[key]
 		if !ok {
-			normalized, err := normalizeLoose(value, store, lookup)
+			normalized, err := normalizeLoose(value, store, lookup, shape)
 			if err != nil {
 				return nil, fmt.Errorf("field %s: %w", key, err)
 			}
 			out[key] = normalized
 			continue
 		}
-		normalized, err := normalizeForType(ParseTypeSpec(field.JavaType), value, store, lookup)
+		normalized, err := normalizeForType(ParseTypeSpec(field.JavaType), value, store, lookup, shape)
 		if err != nil {
 			return nil, fmt.Errorf("field %s: %w", key, err)
 		}
@@ -205,10 +270,20 @@ func normalizeObject(spec TypeSpec, raw any, store Store, lookup javatype.ClassL
 	return out, nil
 }
 
-func normalizeEnum(base string, raw any, store Store) any {
+func normalizeEnum(base string, raw any, store Store, shape argShape) (any, error) {
+	if shape == shapePlain {
+		value, ok := raw.(map[string]any)
+		if !ok {
+			return raw, nil
+		}
+		if name, ok := value["name"].(string); ok {
+			return name, nil
+		}
+		return nil, fmt.Errorf("enum %s needs its constant name for json serialization: send the name as a string", strings.TrimSpace(base))
+	}
 	switch value := raw.(type) {
 	case string:
-		return enumObject(wireTypeName(base, store), value)
+		return enumObject(wireTypeName(base, store), value), nil
 	case map[string]any:
 		out := make(map[string]any, len(value)+1)
 		if explicit, ok := value["@type"].(string); ok && strings.TrimSpace(explicit) != "" {
@@ -222,9 +297,9 @@ func normalizeEnum(base string, raw any, store Store) any {
 			}
 			out[key] = field
 		}
-		return out
+		return out, nil
 	default:
-		return raw
+		return raw, nil
 	}
 }
 
@@ -386,6 +461,12 @@ func validateExplicitType(declared, actual string, store Store) error {
 		strings.TrimSpace(actual), strings.TrimSpace(declared))
 }
 
+// sameStoreType reports whether two type expressions name one class once
+// their generic arguments and nested-class spellings are resolved.
+func sameStoreType(left, right string, store Store) bool {
+	return storeTypeName(rawJavaTypeName(left), store) == storeTypeName(rawJavaTypeName(right), store)
+}
+
 func typeAssignable(store Store, actual, declared string) bool {
 	if store == nil {
 		return false
@@ -445,17 +526,24 @@ func normalizeBool(raw any) any {
 	return raw
 }
 
-func normalizeLoose(raw any, store Store, lookup javatype.ClassLookup) (any, error) {
+func normalizeLoose(raw any, store Store, lookup javatype.ClassLookup, shape argShape) (any, error) {
 	if raw == nil {
 		return nil, nil
 	}
 	if values, ok := stringMap(raw); ok {
 		if explicit, ok := values["@type"].(string); ok && strings.TrimSpace(explicit) != "" {
-			return normalizeForType(ParseTypeSpec(explicit), values, store, lookup)
+			// A tag that names no shape of its own would dispatch straight
+			// back here with the same value; read the entries instead.
+			if spec := ParseTypeSpec(explicit); !namesNoShape(spec, lookup) {
+				return normalizeForType(spec, values, store, lookup, shape)
+			}
 		}
 		out := make(map[string]any, len(values))
 		for key, value := range values {
-			normalized, err := normalizeLoose(value, store, lookup)
+			if shape == shapePlain && isTypeTag(key, value) {
+				continue
+			}
+			normalized, err := normalizeLoose(value, store, lookup, shape)
 			if err != nil {
 				return nil, err
 			}
@@ -466,7 +554,7 @@ func normalizeLoose(raw any, store Store, lookup javatype.ClassLookup) (any, err
 	if items, ok := sliceValues(raw); ok {
 		out := make([]any, len(items))
 		for i, item := range items {
-			normalized, err := normalizeLoose(item, store, lookup)
+			normalized, err := normalizeLoose(item, store, lookup, shape)
 			if err != nil {
 				return nil, err
 			}
@@ -483,6 +571,51 @@ func normalizeLoose(raw any, store Store, lookup javatype.ClassLookup) (any, err
 		}
 	}
 	return raw, nil
+}
+
+// namesNoShape reports whether a tag leaves a value to be read by its own
+// shape: Object, an unbounded wildcard, or a Map without a value type.
+func namesNoShape(spec TypeSpec, lookup javatype.ClassLookup) bool {
+	if spec.Wildcard != WildcardNone {
+		spec = spec.Effective()
+	}
+	if spec.Base == "" || spec.Base == "java.lang.Object" {
+		return true
+	}
+	return spec.ArrayDepth == 0 && len(spec.Args) < 2 &&
+		javatype.Classify(spec.Base, lookup) == javatype.RoleContainer &&
+		javatype.Placeholder(spec.Base) == javatype.PlaceholderMap
+}
+
+func isTypeTag(key string, value any) bool {
+	if key != "@type" {
+		return false
+	}
+	_, ok := value.(string)
+	return ok
+}
+
+// rejectClassTagInObjectSlot refuses a value that names a class for a slot
+// declared Object: the provider's Jackson builds a Map there and cannot be
+// told to build the class. Tags of exact-value wrappers (Long, BigDecimal),
+// containers and Object itself name no class to build and pass, as do JDK
+// classes such as java.util.HashMap, which the classifier cannot see into.
+func rejectClassTagInObjectSlot(raw any, lookup javatype.ClassLookup) error {
+	values, ok := stringMap(raw)
+	if !ok {
+		return nil
+	}
+	explicit, ok := values["@type"].(string)
+	if !ok || strings.TrimSpace(explicit) == "" {
+		return nil
+	}
+	spec := ParseTypeSpec(explicit)
+	if namesNoShape(spec, lookup) || javatype.Classify(spec.Base, lookup) != javatype.RoleUserType ||
+		strings.HasPrefix(spec.Base, "java.") || strings.HasPrefix(spec.Base, "javax.") {
+		return nil
+	}
+	return fmt.Errorf("explicit @type %q cannot be sent with json serialization: the provider builds the declared type java.lang.Object as a map and cannot be told to build a class",
+		strings.TrimSpace(explicit))
 }
 
 func decimalObjectFor(base string, raw any) (map[string]any, bool) {

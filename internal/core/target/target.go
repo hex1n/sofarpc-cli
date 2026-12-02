@@ -13,9 +13,15 @@ const (
 	ModeDirect = "direct"
 )
 
+// Serializations the pure-Go direct transport can put inside a BOLT frame.
+const (
+	SerializationHessian2 = "hessian2"
+	SerializationJSON     = "json"
+)
+
 const (
 	defaultProtocol         = "bolt"
-	defaultSerialization    = "hessian2"
+	defaultSerialization    = SerializationHessian2
 	defaultTimeoutMS        = 3000
 	defaultConnectTimeoutMS = 1000
 )
@@ -529,11 +535,11 @@ func FormatConfigErrors(errors []ConfigError) string {
 	return strings.Join(parts, "; ")
 }
 
-// SupportsDirectBolt reports whether cfg picks out the single concrete
-// invoke shape the pure-Go runtime can execute today. Empty Protocol /
-// Serialization are treated as "accept defaults"; callers that want to
-// surface a precise reason to the user should inspect the direct URL scheme,
-// protocol, and serialization.
+// SupportsDirectBolt reports whether cfg picks out an invoke shape the
+// pure-Go runtime can execute today: a direct bolt target carrying one of
+// the supported serializations. Empty Protocol / Serialization are treated
+// as "accept defaults"; callers that want to surface a precise reason to the
+// user should inspect the direct URL scheme, protocol, and serialization.
 func SupportsDirectBolt(cfg Config) bool {
 	cfg = Normalize(cfg)
 	if cfg.Mode != ModeDirect || cfg.DirectURL == "" || IsTRDirectURL(cfg.DirectURL) {
@@ -542,10 +548,21 @@ func SupportsDirectBolt(cfg Config) bool {
 	if cfg.Protocol != "" && cfg.Protocol != defaultProtocol {
 		return false
 	}
-	if cfg.Serialization != "" && cfg.Serialization != defaultSerialization {
+	switch WireSerialization(cfg) {
+	case SerializationHessian2, SerializationJSON:
+		return true
+	default:
 		return false
 	}
-	return true
+}
+
+// WireSerialization returns the serialization cfg executes with: the
+// configured value, or the built-in default when none is set.
+func WireSerialization(cfg Config) string {
+	if serialization := strings.TrimSpace(cfg.Serialization); serialization != "" {
+		return serialization
+	}
+	return defaultSerialization
 }
 
 func normalizeResolvedTarget(cfg Config) Config {

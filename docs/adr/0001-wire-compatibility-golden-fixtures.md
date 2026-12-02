@@ -53,6 +53,11 @@ verification direction:
 `contentHex` always stores the Hessian content, not the full BOLT frame. BOLT
 framing remains covered by Go tests and the existing direct smoke test.
 
+Amended by [ADR 0004](0004-bolt-json-serialization.md): a fixture may declare
+`codec: "json"`, in which case `contentHex` is JSON content and `headerHex`
+holds the BOLT header the provider needs to decode it. The default committed
+fixtures must cover both codecs.
+
 First-phase fixtures use `com.example.*` fake service and DTO classes. Real
 project-derived, sanitized fixtures may be added later after the process is
 stable.

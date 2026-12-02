@@ -2,6 +2,7 @@ package sofarpcwire
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/hex1n/sofarpc-cli/internal/boltclient"
@@ -25,7 +26,7 @@ type DirectInvokeResult struct {
 }
 
 func InvokeDirect(ctx context.Context, spec RequestSpec, opts DirectInvokeOptions) (DirectInvokeResult, error) {
-	encoded, err := BuildGenericRequest(spec)
+	encoded, err := buildRequest(spec, opts.Codec)
 	if err != nil {
 		return DirectInvokeResult{}, &boltclient.AttemptError{
 			Stage:        boltclient.StageEncode,
@@ -52,13 +53,50 @@ func InvokeDirect(ctx context.Context, spec RequestSpec, opts DirectInvokeOption
 		Request:   encoded,
 		Response:  resp,
 	}
-	if len(resp.Content) > 0 {
-		decoded, err := DecodeResponse(resp.Content)
-		if err != nil {
-			result.DecodeErr = err
-			return result, nil
-		}
-		result.Decoded = &decoded
-	}
+	result.Decoded, result.DecodeErr = decodeBoltResponse(opts.Codec, resp)
 	return result, nil
+}
+
+// buildRequest picks the content codec the BOLT frame's codec byte names.
+func buildRequest(spec RequestSpec, codec byte) (EncodedRequest, error) {
+	switch codec {
+	case 0, boltclient.CodecHessian2:
+		return BuildGenericRequest(spec)
+	case boltclient.CodecJSON:
+		return BuildJSONRequest(spec)
+	default:
+		return EncodedRequest{}, fmt.Errorf("unsupported request codec %d", codec)
+	}
+}
+
+// decodeBoltResponse decodes content by the codec the response frame itself
+// declares, not the one the request used. A provider answers a JSON request
+// in JSON only once its serializer has run: a failure its remoting layer
+// reports instead (the request could not be decoded, the result could not be
+// encoded, the thread pool is full) arrives as a Hessian-encoded exception.
+// The reverse never happens: a provider answers a Hessian request in Hessian,
+// so a JSON response to one is not an answer to it.
+func decodeBoltResponse(requestCodec byte, resp boltclient.Response) (*DecodedResponse, error) {
+	if len(resp.Content) == 0 {
+		return nil, nil
+	}
+	var (
+		decoded DecodedResponse
+		err     error
+	)
+	switch resp.Codec {
+	case boltclient.CodecHessian2:
+		decoded, err = DecodeResponse(resp.Content)
+	case boltclient.CodecJSON:
+		if requestCodec != boltclient.CodecJSON {
+			return nil, fmt.Errorf("response codec %d does not answer a request sent with codec %d", resp.Codec, requestCodec)
+		}
+		decoded, err = decodeJSONResponse(resp.Header, resp.Content)
+	default:
+		err = fmt.Errorf("unsupported response codec %d", resp.Codec)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &decoded, nil
 }
