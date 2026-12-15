@@ -106,9 +106,13 @@ On the wire, direct BOLT calls encode resolved entries into `SofaRequest.request
 
 Never put secrets in literal `value` entries. Prefer `env`, run `sofarpc_doctor` if env resolution fails, and keep copied replay plans redacted.
 
+## Reading Results
+
+A successful MCP invoke or replay returns the compact view: `result` as plain JSON with no Java type names, each object as its fields, and a `BigDecimal`, `BigInteger` or long outside JavaScript's safe range as a decimal string, plus `target`, `profile`, `traceId` and, in a session, `planId`. Pass `view: "full"` when you need the plan, all diagnostics or the Java types, such as a polymorphic field. An enum reads `{"name": ...}` in both views. The CLI prints the full view unless you pass `-view compact`. Failures and dry runs always report in full. Check `target` to confirm which environment the call reached.
+
 ## Trace Correlation
 
-When a real invoke or replay reaches the transport, it creates a SOFATracer trace context and sets `SofaRequest.requestProps["rpc_trace_context"]`. A provider running SOFATracer adopts the ID for its server span. Use the exact `diagnostics.traceId` to search its digest and business logs. Calls arrive tagged with caller app `sofarpc-cli`.
+When a real invoke or replay reaches the transport, it creates a SOFATracer trace context and sets `SofaRequest.requestProps["rpc_trace_context"]`. A provider running SOFATracer adopts the ID for its server span. Use the exact trace ID (`traceId` in a compact success, `diagnostics.traceId` otherwise) to search its digest and business logs. Calls arrive tagged with caller app `sofarpc-cli`.
 
 On MCP failure, read the first text block for the error code, phase, available attempt details, and suggested diagnostic. For CLI, use the `error` and `diagnostics` JSON fields. Report the available trace ID with the error. Use `requestState` to decide where to look. For `not-sent`, diagnose the local failure stage first. For `write-uncertain`, `request-written`, or `response-received`, correlate available provider logs by trace ID before considering a retry. `request-written` means the full request was accepted by the local socket. Each execution creates a fresh trace ID.
 

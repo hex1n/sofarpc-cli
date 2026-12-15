@@ -17,7 +17,10 @@ import (
 )
 
 // callOutput mirrors the sofarpc_invoke MCP output shape so agents, scripts,
-// and humans read the same JSON regardless of the entrypoint.
+// and humans read the same JSON regardless of the entrypoint. It is the full
+// view, the CLI default: scripts parse it, so it does not change shape under
+// them. -view compact selects invoke.CompactOutput, which sofarpc_invoke
+// reports by default.
 type callOutput struct {
 	Ok          bool              `json:"ok"`
 	Plan        *invoke.Plan      `json:"plan,omitempty"`
@@ -42,6 +45,7 @@ type callFlags struct {
 	targetApp      string
 	timeoutMS      int
 	dryRun         bool
+	view           string
 }
 
 // runCall implements `sofarpc-mcp call`: a one-shot plan/execute path over
@@ -65,8 +69,14 @@ func runCall(w io.Writer, args []string) error {
 	fs.StringVar(&in.targetApp, "target-app", "", "optional target application name transport hint")
 	fs.IntVar(&in.timeoutMS, "timeout-ms", 0, "per-call timeout override in milliseconds")
 	fs.BoolVar(&in.dryRun, "dry-run", false, "build and print the plan without executing it")
+	fs.StringVar(&in.view, "view", "full", "report of a successful call: full (plan, all diagnostics, result with Java type names) or compact (result as plain JSON, target, profile, traceId); failures always report in full")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	view, err := invoke.ParseResultView(in.view, invoke.ResultViewFull)
+	if err != nil {
+		viewErr := errcode.New(errcode.ArgsInvalid, "call", err.Error())
+		return writeCallOutput(w, callOutput{Error: viewErr}, viewErr)
 	}
 
 	fs.Visit(func(f *flag.Flag) {
@@ -118,6 +128,9 @@ func runCall(w io.Writer, args []string) error {
 	outcome, err := invoke.Execute(context.Background(), execPlan, "call")
 	if err != nil {
 		return writeCallOutput(w, callOutput{Plan: &plan, Diagnostics: outcome.Diagnostics, Error: asCallError(err)}, err)
+	}
+	if view == invoke.ResultViewCompact {
+		return writeCallOutput(w, invoke.NewCompactOutput(plan, outcome, ""), nil)
 	}
 	return writeCallOutput(w, callOutput{
 		Ok:          true,
@@ -293,7 +306,7 @@ func asCallError(err error) *errcode.Error {
 	return errcode.New(errcode.ArgsInvalid, "call", err.Error())
 }
 
-func writeCallOutput(w io.Writer, out callOutput, cause error) error {
+func writeCallOutput(w io.Writer, out any, cause error) error {
 	body, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal call output: %w", err)

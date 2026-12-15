@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"os"
 	"reflect"
 	"sort"
@@ -57,12 +58,25 @@ type DecodedResponse struct {
 	plainJSON bool
 }
 
-// Result returns the application value in the JSON shape tool output uses.
+// Result returns the application value in the full JSON shape tool output
+// uses: every Java object as {"type", "fields", "fieldNames"}.
 func (r DecodedResponse) Result() (any, error) {
 	if r.plainJSON {
 		return r.AppResponse, nil
 	}
 	return FormatValueSafe(r.AppResponse)
+}
+
+// CompactResult returns the application value with the Hessian type wrappers
+// removed: an object becomes its fields, a typed list or map its items or
+// entries, and a BigDecimal, BigInteger or a long beyond the JavaScript safe
+// range a decimal string. A JSON-codec response carries no wrappers, so it is
+// returned as decoded.
+func (r DecodedResponse) CompactResult() (any, error) {
+	if r.plainJSON {
+		return r.AppResponse, nil
+	}
+	return formatValueSafe(r.AppResponse, true)
 }
 
 type javaLinkedHashMap map[string]interface{}
@@ -269,7 +283,11 @@ func FormatValue(v any) any {
 }
 
 func FormatValueSafe(v any) (out any, err error) {
-	state := formatState{stack: map[formatVisit]string{}}
+	return formatValueSafe(v, false)
+}
+
+func formatValueSafe(v any, compact bool) (out any, err error) {
+	state := formatState{stack: map[formatVisit]string{}, compact: compact}
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			out = nil
@@ -287,6 +305,8 @@ type formatVisit struct {
 
 type formatState struct {
 	stack map[formatVisit]string
+	// compact drops the decoder's Java type wrappers; see CompactResult.
+	compact bool
 }
 
 func (s *formatState) formatValue(v any, path string, depth int) (any, error) {
@@ -297,14 +317,28 @@ func (s *formatState) formatValue(v any, path string, depth int) (any, error) {
 	case nil, bool, string, float64, int32, int16, int8, int, uint32, uint16, uint8, uint:
 		return value, nil
 	case int64:
-		return jsSafeInt64(value), nil
+		return s.formatInt64(value), nil
 	case uint64:
 		if value > math.MaxInt64 {
+			if s.compact {
+				return strconv.FormatUint(value, 10), nil
+			}
 			return value, nil
 		}
-		return jsSafeInt64(int64(value)), nil
+		return s.formatInt64(int64(value)), nil
 	case *decodedList:
 		return s.formatDecodedList(value, path, depth)
+	case decodedObject:
+		if s.compact {
+			return s.formatCompactObject(value, path, depth)
+		}
+		return s.formatStringMap(map[string]interface{}(value), path, depth)
+	case decodedTypedMap:
+		if s.compact {
+			entries, _ := value["entries"].(map[string]interface{})
+			return s.formatStringMap(entries, path, depth)
+		}
+		return s.formatStringMap(map[string]interface{}(value), path, depth)
 	case map[string]interface{}:
 		return s.formatStringMap(value, path, depth)
 	case map[interface{}]interface{}:
@@ -342,7 +376,7 @@ func (s *formatState) formatValue(v any, path string, depth int) (any, error) {
 	case []int64:
 		out := make([]any, len(value))
 		for i, item := range value {
-			out[i] = jsSafeInt64(item)
+			out[i] = s.formatInt64(item)
 		}
 		return out, nil
 	case []float64:
@@ -420,13 +454,70 @@ func (s *formatState) formatDecodedList(value *decodedList, path string, depth i
 		}
 		items[i] = formatted
 	}
-	if value.typeName == "" {
+	if value.typeName == "" || s.compact {
 		return items, nil
 	}
 	return map[string]any{
 		"type":  value.typeName,
 		"items": items,
 	}, nil
+}
+
+// formatCompactObject renders a decoded Java object as its fields alone.
+// BigDecimal and BigInteger become decimal strings, so no digit is lost on the
+// way through a JavaScript client.
+func (s *formatState) formatCompactObject(value decodedObject, path string, depth int) (any, error) {
+	fields, _ := value["fields"].(map[string]interface{})
+	switch typeName, _ := value["type"].(string); typeName {
+	case "java.math.BigDecimal":
+		if text, ok := fields["value"].(string); ok {
+			return text, nil
+		}
+	case "java.math.BigInteger":
+		if text, ok := bigIntegerText(fields); ok {
+			return text, nil
+		}
+	}
+	if fields == nil {
+		return map[string]any{}, nil
+	}
+	return s.formatStringMap(fields, path, depth)
+}
+
+// bigIntegerText rebuilds a BigInteger from the fields Hessian writes for it:
+// signum and mag, the magnitude as big-endian 32-bit words.
+func bigIntegerText(fields map[string]interface{}) (string, bool) {
+	signum, ok := fields["signum"].(int64)
+	if !ok || signum < -1 || signum > 1 {
+		return "", false
+	}
+	words, ok := fields["mag"].(*decodedList)
+	if !ok {
+		return "", false
+	}
+	magnitude := new(big.Int)
+	for _, item := range words.items {
+		word, ok := item.(int64)
+		if !ok {
+			return "", false
+		}
+		magnitude.Lsh(magnitude, 32)
+		magnitude.Or(magnitude, new(big.Int).SetUint64(uint64(uint32(word))))
+	}
+	if signum < 0 {
+		magnitude.Neg(magnitude)
+	}
+	return magnitude.String(), true
+}
+
+// formatInt64 keeps a long a JavaScript client can read back exactly: within
+// the safe range as a number, beyond it as the boxed-scalar wrapper in the full
+// view and as a decimal string in the compact view.
+func (s *formatState) formatInt64(value int64) any {
+	if s.compact && (value > jsSafeInteger || value < -jsSafeInteger) {
+		return strconv.FormatInt(value, 10)
+	}
+	return jsSafeInt64(value)
 }
 
 func (s *formatState) enter(v any, path string) (func(), error) {
@@ -650,7 +741,7 @@ func (s *formatState) formatStringMap(input map[string]interface{}, path string,
 	}
 	defer leave()
 
-	if className, ok := input[javaTypeKey].(string); ok && className != "" {
+	if className, ok := input[javaTypeKey].(string); ok && className != "" && !s.compact {
 		fields := make(map[string]any, len(input)-1)
 		fieldNames := make([]string, 0, len(input)-1)
 		for key, value := range input {

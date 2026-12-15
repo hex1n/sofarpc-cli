@@ -106,6 +106,7 @@ func TestReplay_RewritesDotNestedParamSigsBeforeExecution(t *testing.T) {
 		},
 	}, map[string]any{
 		"payload": plan,
+		"view":    "full",
 	})
 	if !out.Ok {
 		t.Fatalf("replay failed: error=%+v diagnostics=%+v", out.Error, out.Diagnostics)
@@ -180,6 +181,7 @@ func TestReplay_RewritesDotNestedTypeNamesBeforeExecution(t *testing.T) {
 		},
 	}, map[string]any{
 		"payload": plan,
+		"view":    "full",
 	})
 	if !out.Ok {
 		t.Fatalf("replay failed: error=%+v diagnostics=%+v", out.Error, out.Diagnostics)

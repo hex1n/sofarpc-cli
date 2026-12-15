@@ -10,8 +10,10 @@ import (
 )
 
 type Outcome struct {
-	Result      any
-	Diagnostics map[string]any
+	Result any
+	// CompactResult is Result without the Java type wrappers (ResultViewCompact).
+	CompactResult any
+	Diagnostics   map[string]any
 }
 
 // Preflight reports the local policy and plan checks for a dry-run.
@@ -56,8 +58,9 @@ func Execute(ctx context.Context, plan Plan, phase string) (Outcome, error) {
 	}
 	if direct, err := ExecuteDirectIfPossible(ctx, plan, phase); direct.Handled {
 		return Outcome{
-			Result:      direct.Result,
-			Diagnostics: direct.Diagnostics,
+			Result:        direct.Result,
+			CompactResult: direct.CompactResult,
+			Diagnostics:   direct.Diagnostics,
 		}, err
 	}
 

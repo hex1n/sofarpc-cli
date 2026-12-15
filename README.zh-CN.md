@@ -274,8 +274,10 @@ SOFARPC_ALLOW_INVOKE=true sofarpc-mcp call -project . \
 sofarpc-mcp call -plan plan.json
 ```
 
-CLI 输出与 `sofarpc_invoke` 共用 JSON 字段，包括 `ok`、`plan`、
-`preflight`、`result`、`diagnostics` 和 `error`，按调用结果返回。
+CLI 输出默认是完整视图，与 `sofarpc_invoke` 传 `view: "full"` 时的 JSON 字段
+相同：`ok`、`plan`、`preflight`、`result`、`diagnostics` 和 `error`，按调用结果
+返回。脚本会解析它，所以默认值不变。`-view compact` 按 `sofarpc_invoke` 的默认
+方式输出成功的调用（见下文 `view`）。
 真实调用要求 `SOFARPC_ALLOW_INVOKE=true`。执行有参方法前需要提供明确的
 参数向量。
 
@@ -321,10 +323,18 @@ CLI 输出与 `sofarpc_invoke` 共用 JSON 字段，包括 `ok`、`plan`、
   服务在 provider baggage 启用时可用 `RpcInvokeContext.getRequestBaggage(...)`
   读取。`value` 是字面值；`env` 只在真实 invoke/replay 时解析，并在 plan 中保持
   redacted。
+- `view` 选择成功的真实调用或回放怎么返回。MCP 默认 `compact`：返回 `ok`、
+  `target`、`profile`、`traceId`、`planId`（在会话中）和普通 JSON 的
+  `result`，不带 Java 类型名，对象只剩字段，`BigDecimal`、`BigInteger` 和超出
+  JavaScript 安全整数范围的 long 为十进制字符串。`full` 返回计划、全部诊断，
+  以及每个 Java 对象写成 `{type, fields, fieldNames}` 的结果；需要 Java 类型时
+  使用，例如多态字段；枚举在两种视图里都是 `{"name": ...}`。失败和干跑始终返回
+  完整内容。见 ADR 0005。
 - 传输尝试会报告 `diagnostics.stage` 和 `diagnostics.requestState`。
   `request-written` 表示本机 socket 接受了完整请求。传输层生成的 SOFATracer
   context 会写入 `SofaRequest.requestProps["rpc_trace_context"]`，对应的
-  `diagnostics.traceId` 可用于关联启用了 SOFATracer 的服务端日志。
+  trace ID（精简视图的成功结果里是 `traceId`，其他情况是
+  `diagnostics.traceId`）可用于关联启用了 SOFATracer 的服务端日志。
   MCP 调用和回放失败时，首个文本块会给出错误码、阶段、可用的传输信息和
   适用的诊断工具提示。
 - `directUrl` 指定单次调用的目标地址。省略时由所选 Profile 和项目配置

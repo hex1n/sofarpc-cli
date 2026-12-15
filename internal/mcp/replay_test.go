@@ -194,6 +194,7 @@ func TestReplay_PayloadDirectTransportRoundTrip(t *testing.T) {
 		},
 	}, map[string]any{
 		"payload": plan,
+		"view":    "full",
 	})
 	if !out.Ok {
 		t.Fatalf("expected Ok=true, got error=%+v diagnostics=%+v", out.Error, out.Diagnostics)
@@ -250,6 +251,7 @@ func TestReplay_PayloadUsesSessionForSafetyContext(t *testing.T) {
 	}, map[string]any{
 		"sessionId": session.ID,
 		"payload":   plan,
+		"view":      "full",
 	})
 
 	if !out.Ok {

@@ -364,9 +364,11 @@ SOFARPC_ALLOW_INVOKE=true sofarpc-mcp call -project . \
 sofarpc-mcp call -plan plan.json
 ```
 
-CLI output has the same JSON fields as `sofarpc_invoke`, including `ok`,
-`plan`, `preflight`, `result`, `diagnostics`, and `error` when applicable.
-Real calls require `SOFARPC_ALLOW_INVOKE=true`.
+CLI output defaults to the full view, the same JSON fields as `sofarpc_invoke`
+with `view: "full"`: `ok`, `plan`, `preflight`, `result`, `diagnostics`, and
+`error` when applicable. Scripts parse it, so the default does not change.
+`-view compact` prints a successful call the way `sofarpc_invoke` does by
+default (see `view` below). Real calls require `SOFARPC_ALLOW_INVOKE=true`.
 
 When planning succeeds, CLI `-dry-run` and MCP invoke or replay with
 `dryRun: true` return the plan and `preflight`. A successful plan can have `ok: true` and
@@ -414,12 +416,21 @@ the selected business data. See the [configuration and commands](scripts/http-ab
   services read them with `RpcInvokeContext.getRequestBaggage(...)` when
   provider baggage is enabled (`invoke.baggage.enable`). `value` is literal;
   `env` is resolved only for real invoke/replay and stays redacted in plans.
+- `view` selects how a successful real invoke or replay is reported. `compact`,
+  the MCP default, returns `ok`, `target`, `profile`, `traceId`, `planId` (in a
+  session) and `result` as plain JSON: no Java type names, each object as its
+  fields, a `BigDecimal`, `BigInteger` or a long outside JavaScript's safe range
+  as a decimal string. `full` returns the plan, all diagnostics and the result
+  with every Java object as `{type, fields, fieldNames}`; use it when the Java
+  types matter, such as a polymorphic field, or an enum (reported as
+  `{"name": ...}` in both views). Failures and dry runs always report in full.
+  See ADR 0005.
 - Transport attempts report `diagnostics.stage` and `diagnostics.requestState`.
   `request-written` means the local socket accepted the full request.
   A trace ID is available once the transport creates its SOFATracer context,
   which it places in `SofaRequest.requestProps["rpc_trace_context"]`.
-  Use `diagnostics.traceId` to correlate provider logs where SOFATracer is
-  enabled. MCP invoke and replay failures include the error code, phase,
+  Use the trace ID (`traceId` in a compact success, `diagnostics.traceId`
+  otherwise) to correlate provider logs where SOFATracer is enabled. MCP invoke and replay failures include the error code, phase,
   available transport details, and applicable next tool hint in the first
   text block.
 - `directUrl` selects a per-call address. Without it, the target comes from

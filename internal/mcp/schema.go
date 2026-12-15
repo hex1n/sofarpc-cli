@@ -18,7 +18,16 @@ func invokeInputSchema() map[string]any {
 		"trusted":              booleanSchema("When true, force trusted mode and require service, method, types, and args from the caller."),
 		"contractMode":         stringSchema("Contract behavior: auto (default), strict, or trusted."),
 		"sessionId":            stringSchema("Optional session id used for project/session-scoped contract loading and plan capture."),
+		"view":                 resultViewSchema(),
 	})
+}
+
+func resultViewSchema() map[string]any {
+	return map[string]any{
+		"type":        "string",
+		"enum":        []string{"compact", "full"},
+		"description": "Report of a successful executed call. compact (default): ok, target, profile, traceId, planId, and the result as plain JSON without Java type names (BigDecimal, BigInteger and longs beyond the JavaScript safe range as decimal strings). full: the plan, all diagnostics, and the result with every Java object as {type, fields, fieldNames}. Failures and dry runs always report in full.",
+	}
 }
 
 func replayInputSchema() map[string]any {
@@ -29,16 +38,21 @@ func replayInputSchema() map[string]any {
 		"planId":    stringSchema("Replay a specific plan from this session's captured history instead of the most recent one. Requires sessionId; planIds are returned by sofarpc_invoke's sessionPlanCapture diagnostics and the session resource."),
 		"payload":   objectPropertySchema("Plan payload returned by sofarpc_invoke dryRun. May be combined with sessionId, cwd, or project for safety context."),
 		"dryRun":    booleanSchema("When true, validate and summarize the replay plan without executing it."),
+		"view":      resultViewSchema(),
 	})
 }
 
 func invokeOutputSchema() map[string]any {
 	return objectSchema(map[string]any{
 		"ok":          booleanSchema("True when the invocation or dry-run plan was produced successfully."),
-		"plan":        objectPropertySchema("Resolved invocation plan, present for dry-runs and real execution attempts that reached planning."),
+		"plan":        objectPropertySchema("Resolved invocation plan, present for dry-runs, failed execution attempts that reached planning, and successes in the full view."),
 		"preflight":   preflightOutputSchema(),
-		"result":      anyPropertySchema("Raw transport result returned by the target service."),
-		"diagnostics": objectPropertySchema("Execution policy, capture, and transport diagnostics."),
+		"target":      stringSchema("Compact view: the resolved target address of the executed plan."),
+		"profile":     stringSchema("Compact view: the Target Profile the plan was built under."),
+		"traceId":     stringSchema("Compact view: the SOFATracer trace ID sent with the request."),
+		"planId":      stringSchema("Compact view: the session plan handle sofarpc_replay accepts."),
+		"result":      anyPropertySchema("Result returned by the target service: plain JSON in the compact view, Java objects as {type, fields, fieldNames} in the full view."),
+		"diagnostics": objectPropertySchema("Execution policy, capture, and transport diagnostics. Absent from a compact success."),
 		"error":       objectPropertySchema("Structured error details when invocation planning or execution fails."),
 	})
 }
@@ -46,11 +60,14 @@ func invokeOutputSchema() map[string]any {
 func replayOutputSchema() map[string]any {
 	return objectSchema(map[string]any{
 		"ok":          booleanSchema("True when the replay dry-run or execution completed successfully."),
-		"source":      stringSchema("Where the replay plan came from: session or payload."),
-		"plan":        objectPropertySchema("Replayable invocation plan."),
+		"source":      stringSchema("Where the replay plan came from: session or payload. Absent from a compact success."),
+		"plan":        objectPropertySchema("Replayable invocation plan. Absent from a compact success."),
 		"preflight":   preflightOutputSchema(),
-		"result":      anyPropertySchema("Raw transport result returned by the target service."),
-		"diagnostics": objectPropertySchema("Execution policy and transport diagnostics."),
+		"target":      stringSchema("Compact view: the resolved target address of the executed plan."),
+		"profile":     stringSchema("Compact view: the Target Profile the plan was built under."),
+		"traceId":     stringSchema("Compact view: the SOFATracer trace ID sent with the request."),
+		"result":      anyPropertySchema("Result returned by the target service: plain JSON in the compact view, Java objects as {type, fields, fieldNames} in the full view."),
+		"diagnostics": objectPropertySchema("Execution policy and transport diagnostics. Absent from a compact success."),
 		"error":       objectPropertySchema("Structured error details when replay planning or execution fails."),
 	})
 }

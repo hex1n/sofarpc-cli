@@ -78,7 +78,7 @@ func isJavaThrowable(fields map[string]any) bool {
 }
 
 func typedObject(value any) (map[string]any, string, bool) {
-	object, ok := value.(map[string]any)
+	object, ok := objectMap(value)
 	if !ok {
 		return nil, "", false
 	}
@@ -88,6 +88,18 @@ func typedObject(value any) (map[string]any, string, bool) {
 		return nil, gotType, false
 	}
 	return fields, gotType, true
+}
+
+// objectMap reads a decoded Java object, or a map shaped like one, as a plain
+// map. The Sofa envelope and throwable readers accept both.
+func objectMap(value any) (map[string]any, bool) {
+	switch typed := value.(type) {
+	case decodedObject:
+		return typed, true
+	case map[string]any:
+		return typed, true
+	}
+	return nil, false
 }
 
 func decodeRemoteException(typeName string, fields map[string]any) DecodedResponse {
@@ -166,7 +178,7 @@ func nestedTypeField(fields map[string]any, key string) string {
 	if !ok {
 		return ""
 	}
-	obj, ok := raw.(map[string]any)
+	obj, ok := objectMap(raw)
 	if !ok {
 		return ""
 	}
@@ -188,6 +200,12 @@ func summarizeValue(value any) string {
 		return fmt.Sprintf("list(len=%d)", len(typed.items))
 	case []any:
 		return fmt.Sprintf("list(len=%d)", len(typed))
+	case decodedObject:
+		typeName, _ := typed["type"].(string)
+		return "object(" + typeName + ")"
+	case decodedTypedMap:
+		entries, _ := typed["entries"].(map[string]any)
+		return fmt.Sprintf("map(len=%d)", len(entries))
 	case map[string]any:
 		if typeName, _ := typed["type"].(string); typeName != "" {
 			return "object(" + typeName + ")"
@@ -214,6 +232,9 @@ func toStringMap(value any) map[string]string {
 			out[key] = item
 		}
 		return out
+	case decodedTypedMap:
+		entries, _ := typed["entries"].(map[string]any)
+		return toStringMap(entries)
 	case map[string]any:
 		if entries, ok := typed["entries"].(map[string]any); ok {
 			return toStringMap(entries)

@@ -326,6 +326,7 @@ func TestInvoke_DirectTransportRoundTripSetsOkAndResult(t *testing.T) {
 				"items": []any{float64(1001)},
 			},
 		},
+		"view": "full",
 	})
 	if !out.Ok {
 		t.Fatalf("expected Ok=true, got error=%+v diagnostics=%+v", out.Error, out.Diagnostics)
@@ -403,6 +404,7 @@ func TestInvoke_DirectTransportRendersMapWithTypedObjectValues(t *testing.T) {
 		"service": "com.example.demo.RankingListFacade",
 		"method":  "rankingList",
 		"args":    []any{"request"},
+		"view":    "full",
 	})
 	if !out.Ok {
 		t.Fatalf("expected Ok=true, got error=%+v diagnostics=%+v", out.Error, out.Diagnostics)

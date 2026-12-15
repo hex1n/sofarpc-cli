@@ -4,6 +4,16 @@ All notable changes to this project are recorded here.
 
 ## Unreleased
 
+### Changed
+
+- A successful `sofarpc_invoke` or `sofarpc_replay` now reports in the compact
+  view by default: `ok`, `target`, `profile`, `traceId`, `planId` and the
+  result as plain JSON without Java type names (`BigDecimal`, `BigInteger` and
+  longs outside JavaScript's safe range as decimal strings). Pass
+  `view: "full"` for the previous output. Failures and dry runs are unchanged.
+  `sofarpc-mcp call` keeps the full view by default and adds `-view compact`.
+  See ADR 0005.
+
 ### Added
 
 - JSON serialization on the direct BOLT path: `serialization: "json"` calls a

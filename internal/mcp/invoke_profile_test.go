@@ -179,6 +179,8 @@ func TestInvokeUsesConfiguredProfileWithoutAuthorizingArchivedProfile(t *testing
 	input := map[string]any{
 		"project": project, "profile": "selected",
 		"service": "com.foo.Svc", "method": "ping", "types": []string{}, "args": []any{},
+		// The replay below needs the plan, which only the full view returns on success.
+		"view": "full",
 	}
 	out := callInvoke(t, Options{}, input)
 	if !out.Ok || out.Result != "ok" {

@@ -592,7 +592,12 @@ sequenceDiagram
   for its server span (`RpcSofaTracer.serverReceived`), so the id reported back
   to the agent is the one to search provider logs by. Providers without
   SOFATracer carry the map and ignore it.
-- `SofaResponse` decoding into JSON-friendly data
+- `SofaResponse` decoding into JSON-friendly data, in two views: the full view
+  keeps each Java object as `{type, fields, fieldNames}`; the compact view
+  drops the wrappers and turns `BigDecimal`, `BigInteger` and longs outside
+  JavaScript's safe range into decimal strings. The decoder gives Java objects
+  and typed maps their own Go types, so the compact view never unwraps a
+  business `Map` whose keys look like a wrapper (ADR 0005)
 - the `json` content codec: a request whose content is the argument values
   alone, with the trace context and request baggage flattened into BOLT header
   keys (`rpc_trace_context.<key>`, `rpc_req_baggage.<key>`) and no

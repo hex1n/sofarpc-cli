@@ -31,7 +31,7 @@ func registerReplay(server *sdkmcp.Server, opts Options, holder *contractHolder)
 	addRawTool(server, &sdkmcp.Tool{
 		Name:         "sofarpc_replay",
 		Title:        "Replay SOFARPC Invocation",
-		Description:  "Replay a captured invocation. Accepts a payload from sofarpc_invoke's dryRun output, or a sessionId to look up a captured plan. Replay requires a supported plan schemaVersion.",
+		Description:  "Replay a captured invocation. Accepts a payload from sofarpc_invoke's dryRun output, or a sessionId to look up a captured plan. Replay requires a supported plan schemaVersion. Like sofarpc_invoke, a successful replay reports in the compact view by default; view=full returns the plan, all diagnostics and the result with Java type names. Failures and dry runs always report in full.",
 		Annotations:  remoteInvokeAnnotations("Replay SOFARPC Invocation"),
 		InputSchema:  replayInputSchema(),
 		OutputSchema: replayOutputSchema(),
@@ -43,6 +43,12 @@ func registerReplay(server *sdkmcp.Server, opts Options, holder *contractHolder)
 		if err != nil {
 			out := ReplayOutput{Error: asErrcodeError(err)}
 			return invokeToolResult(out, errorText("replay failed", err), true), nil
+		}
+
+		view, err := invoke.ParseResultView(in.View, invoke.ResultViewCompact)
+		if err != nil {
+			ecerr := errcode.New(errcode.ArgsInvalid, "replay", err.Error())
+			return invokeToolResult(ReplayOutput{Error: ecerr}, errorText("replay failed", ecerr), true), nil
 		}
 
 		notifyToolProgress(ctx, req, 1, 4, "extracting replay plan")
@@ -90,6 +96,11 @@ func registerReplay(server *sdkmcp.Server, opts Options, holder *contractHolder)
 			out := ReplayOutput{Plan: plan, Source: source, Diagnostics: execution.Outcome.Diagnostics, Error: scope.withHintScope(asErrcodeError(execution.Err))}
 			return invokeToolResultWithLinks(out, planExecutionErrorText("replay", execution, out.Error), true, replayResourceLinks(in.SessionID, source)...), nil
 		}
+		notifyToolProgress(ctx, req, 4, 4, "replay complete")
+		if view == invoke.ResultViewCompact {
+			out := invoke.NewCompactOutput(*plan, execution.Outcome, "")
+			return invokeToolResultWithLinks(out, summarizeReplay(plan, source, false), false, replayResourceLinks(in.SessionID, source)...), nil
+		}
 		out := ReplayOutput{
 			Ok:          true,
 			Plan:        plan,
@@ -97,7 +108,6 @@ func registerReplay(server *sdkmcp.Server, opts Options, holder *contractHolder)
 			Result:      execution.Outcome.Result,
 			Diagnostics: execution.Outcome.Diagnostics,
 		}
-		notifyToolProgress(ctx, req, 4, 4, "replay complete")
 		return invokeToolResultWithLinks(out, summarizeReplay(plan, source, false), false, replayResourceLinks(in.SessionID, source)...), nil
 	})
 }
@@ -109,6 +119,7 @@ type rawReplayInput struct {
 	Project   string          `json:"project,omitempty"`
 	Payload   json.RawMessage `json:"payload,omitempty"`
 	DryRun    bool            `json:"dryRun,omitempty"`
+	View      string          `json:"view,omitempty"`
 }
 
 func decodeReplayInput(req *sdkmcp.CallToolRequest) (ReplayInput, json.RawMessage, error) {
@@ -131,6 +142,7 @@ func decodeReplayInput(req *sdkmcp.CallToolRequest) (ReplayInput, json.RawMessag
 		Cwd:       raw.Cwd,
 		Project:   raw.Project,
 		DryRun:    raw.DryRun,
+		View:      raw.View,
 	}, raw.Payload, nil
 }
 

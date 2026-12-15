@@ -151,6 +151,8 @@ type InvokeInput struct {
 	// SessionID, when set, tags the resulting plan onto the session so
 	// sofarpc_replay can replay it without re-sending the payload.
 	SessionID string `json:"sessionId,omitempty"`
+	// View selects the report of a real invoke: compact (default) or full.
+	View string `json:"view,omitempty"`
 }
 
 // --- sofarpc_replay (see replay.go) ----------------------------------------
@@ -167,6 +169,7 @@ type ReplayInput struct {
 	Project   string `json:"project,omitempty"`
 	Payload   any    `json:"payload,omitempty"`
 	DryRun    bool   `json:"dryRun,omitempty"`
+	View      string `json:"view,omitempty"`
 }
 
 // --- sofarpc_doctor (see doctor.go) ----------------------------------------

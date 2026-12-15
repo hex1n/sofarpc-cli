@@ -53,6 +53,15 @@ type decodedList struct {
 	items    []any
 }
 
+// decodedObject is a Java object instance read off the wire, kept as
+// {"type", "fields", "fieldNames"}. decodedTypedMap is a map whose stream named
+// its Java class, kept as {"type", "entries"}. Both are their own types, not
+// map[string]any, so formatting can tell the decoder's wrappers apart from a
+// business Map whose keys happen to be "type", "fields" or "entries".
+type decodedObject map[string]any
+
+type decodedTypedMap map[string]any
+
 type hessianDecoderLimits struct {
 	MaxDepth           int
 	MaxCollectionItems int
@@ -322,7 +331,7 @@ func (d *hessianDecoder) readMap() (any, error) {
 	entries := make(map[string]any)
 	var out any = entries
 	if typeName != "" {
-		out = map[string]any{
+		out = decodedTypedMap{
 			"type":    typeName,
 			"entries": entries,
 		}
@@ -397,7 +406,7 @@ func (d *hessianDecoder) readObjectInstance() (any, error) {
 
 	def := d.classDefs[ref]
 	fields := make(map[string]any, len(def.FieldNames))
-	object := map[string]any{
+	object := decodedObject{
 		"type":       def.Type,
 		"fields":     fields,
 		"fieldNames": append([]string(nil), def.FieldNames...),

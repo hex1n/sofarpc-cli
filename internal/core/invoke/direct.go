@@ -41,9 +41,11 @@ const (
 )
 
 type DirectExecution struct {
-	Handled     bool
-	Result      any
-	Diagnostics map[string]any
+	Handled bool
+	Result  any
+	// CompactResult is Result without the Java type wrappers (ResultViewCompact).
+	CompactResult any
+	Diagnostics   map[string]any
 }
 
 // ExecuteDirectIfPossible runs a plan through the pure-Go direct
@@ -166,9 +168,15 @@ func ExecuteDirectIfPossible(ctx context.Context, plan Plan, phase string) (Dire
 		return execution, errcode.New(errcode.DeserializeFailed, phase,
 			fmt.Sprintf("format SOFARPC response: %v", err))
 	}
+	compact, err := result.Decoded.CompactResult()
+	if err != nil {
+		return execution, errcode.New(errcode.DeserializeFailed, phase,
+			fmt.Sprintf("format SOFARPC response: %v", err))
+	}
 
 	diagnostics["stage"] = "complete"
 	execution.Result = formatted
+	execution.CompactResult = compact
 	return execution, nil
 }
 

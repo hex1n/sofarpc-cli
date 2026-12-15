@@ -42,7 +42,7 @@ func registerInvoke(server *sdkmcp.Server, opts Options, holder *contractHolder)
 	addRawTool(server, &sdkmcp.Tool{
 		Name:         "sofarpc_invoke",
 		Title:        "Invoke SOFARPC Method",
-		Description:  "Plan and execute a SOFARPC generic invocation. args is a JSON array argument vector; single-parameter methods still use a one-item array. dryRun=true returns the plan and local execution checks without contacting the target. Real invokes require SOFARPC_ALLOW_INVOKE=true.",
+		Description:  "Plan and execute a SOFARPC generic invocation. args is a JSON array argument vector; single-parameter methods still use a one-item array. dryRun=true returns the plan and local execution checks without contacting the target. Real invokes require SOFARPC_ALLOW_INVOKE=true. A successful real invoke reports in the compact view by default: ok, target, profile, traceId, planId and the result as plain JSON (BigDecimal, BigInteger and longs beyond the JavaScript safe range as decimal strings); view=full returns the plan, all diagnostics and the result with Java type names. Failures and dry runs always report in full.",
 		Annotations:  remoteInvokeAnnotations("Invoke SOFARPC Method"),
 		InputSchema:  invokeInputSchema(),
 		OutputSchema: invokeOutputSchema(),
@@ -55,6 +55,11 @@ func registerInvoke(server *sdkmcp.Server, opts Options, holder *contractHolder)
 			return invokeToolResult(InvokeOutput{Error: asErrcodeError(err)}, errorText("invoke failed", err), true), nil
 		}
 		contractMode, err := resolveContractMode(decoded)
+		if err != nil {
+			ecerr := errcode.New(errcode.ArgsInvalid, "invoke", err.Error())
+			return invokeToolResult(InvokeOutput{Error: ecerr}, errorText("invoke failed", ecerr), true), nil
+		}
+		view, err := invoke.ParseResultView(decoded.View, invoke.ResultViewCompact)
 		if err != nil {
 			ecerr := errcode.New(errcode.ArgsInvalid, "invoke", err.Error())
 			return invokeToolResult(InvokeOutput{Error: ecerr}, errorText("invoke failed", ecerr), true), nil
@@ -140,13 +145,17 @@ func registerInvoke(server *sdkmcp.Server, opts Options, holder *contractHolder)
 			out := InvokeOutput{Plan: &plan, Diagnostics: execution.Outcome.Diagnostics, Error: scope.withHintScope(asErrcodeError(execution.Err))}
 			return invokeToolResultWithLinks(out, planExecutionErrorText("invoke", execution, out.Error), true, links...), nil
 		}
+		notifyToolProgress(ctx, req, 5, 5, "invoke complete")
+		if view == invoke.ResultViewCompact {
+			out := invoke.NewCompactOutput(plan, execution.Outcome, capturedPlanID(capture))
+			return invokeToolResultWithLinks(out, summarizeInvokePlan(plan, false), false, links...), nil
+		}
 		out := InvokeOutput{
 			Ok:          true,
 			Plan:        &plan,
 			Result:      execution.Outcome.Result,
 			Diagnostics: execution.Outcome.Diagnostics,
 		}
-		notifyToolProgress(ctx, req, 5, 5, "invoke complete")
 		return invokeToolResultWithLinks(out, summarizeInvokePlan(plan, false), false, links...), nil
 	})
 }
@@ -168,6 +177,7 @@ type rawInvokeInput struct {
 	Trusted              bool                         `json:"trusted,omitempty"`
 	ContractMode         string                       `json:"contractMode,omitempty"`
 	SessionID            string                       `json:"sessionId,omitempty"`
+	View                 string                       `json:"view,omitempty"`
 }
 
 // retiredTargetFieldError rejects tool arguments that still carry a retired
@@ -233,6 +243,7 @@ func decodeInvokeInput(req *sdkmcp.CallToolRequest) (InvokeInput, any, error) {
 		Trusted:              raw.Trusted,
 		ContractMode:         raw.ContractMode,
 		SessionID:            raw.SessionID,
+		View:                 raw.View,
 	}, args, nil
 }
 
@@ -293,6 +304,14 @@ func describeHintArgs(service, method string) map[string]any {
 		args["method"] = method
 	}
 	return args
+}
+
+// capturedPlanID is the planId a session capture produced, or empty.
+func capturedPlanID(capture *PlanCaptureResult) string {
+	if capture == nil || !capture.Captured {
+		return ""
+	}
+	return capture.PlanID
 }
 
 func invokeToolResult(out any, text string, isError bool) *sdkmcp.CallToolResult {
